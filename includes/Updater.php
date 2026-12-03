@@ -68,7 +68,7 @@ final class Updater {
 	 */
 	public static function isEnabled(): bool {
 		$s = Options::all();
-		return ! empty( $s['github_updates'] );
+		return ! array_key_exists( 'github_updates', $s ) || ! empty( $s['github_updates'] );
 	}
 
 	/**
