@@ -1,9 +1,8 @@
 <?php
 /**
  * Cache key construction (WP context).
- *
- * NOTE: the standalone advanced-cache.php drop-in contains a copy of this
- * normalization because it runs before WordPress loads. Keep both in sync.
+ * Delegates all normalization to KeyNormalizer so WP-side writes and
+ * advanced-cache.php reads ALWAYS produce identical SHA-256 keys.
  *
  * @package FeatherCache
  */
@@ -15,60 +14,48 @@ defined( 'ABSPATH' ) || exit;
 final class CacheKey {
 
 	/**
-	 * Parameters stripped from the query string before cacheability checks.
-	 * Pure tracking garbage — removing them merges duplicate URLs.
+	 * Backwards-compatible regex constant representing core ignored params.
 	 */
-	const IGNORED_PARAMS = '/^(utm_|mtm_|fbclid|gclid|msclkid|mc_cid|mc_eid|_ga)/i';
+	const IGNORED_PARAMS = '/^(utm_|mtm_|pk_|hsa_|fbclid|fb_action_|fb_source|fb_ref|fbadid|gclid|gclsrc|dclid|gbraid|wbraid|gad_source|gad_campaignid|srsltid|msclkid|ttclid|li_fat_id|epik|twclid|yclid|sclid|mc_cid|mc_eid|_ga|_gl|_gac|_hsenc|_hsmi|_kx|igshid|trk|si|vgo_ee)/i';
 
 	/**
 	 * @return array{0:string,1:bool} [normalized cache key, isMobile]
 	 */
 	public static function build( array $sett ): array {
-		$scheme = is_ssl() ? 'https' : 'http';
-		$host   = (string) wp_parse_url( home_url(), PHP_URL_HOST );
+		$desc = self::buildDetailed( $sett );
+		if ( null === $desc ) {
+			$scheme = KeyNormalizer::detectScheme( $_SERVER );
+			$host   = KeyNormalizer::normalizeHost( (string) wp_parse_url( home_url(), PHP_URL_HOST ) ) ?? 'localhost';
+			return array( $scheme . '://' . $host . '/', false );
+		}
+		return array( $desc['key'], (bool) $desc['mobile'] );
+	}
 
-		$uri  = isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '/';
-		$parts = wp_parse_url( $uri );
-		$path  = isset( $parts['path'] ) ? (string) $parts['path'] : '/';
-		if ( '' === $path || '/' !== $path[0] ) {
-			$path = '/' . ltrim( $path, '/' );
+	/**
+	 * Full cache key descriptor including hash, path, mobile flag, and whether
+	 * a language cookie was folded into the cache key (used to suppress s-maxage).
+	 *
+	 * @return array<string,mixed>|null
+	 */
+	public static function buildDetailed( array $sett ): ?array {
+		$cfg = array(
+			'mobile'        => ! empty( $sett['mobile_cache'] ) ? 1 : 0,
+			'wl'            => Options::parseLines( (string) ( $sett['query_whitelist'] ?? '' ) ),
+			'ign'           => Options::parseLines( (string) ( $sett['query_ignore'] ?? Options::defaultIgnoredParams() ) ),
+			'lang_prefixes' => Dropin::detectLangPrefixes(),
+		);
+		$fallbackHost = (string) wp_parse_url( home_url(), PHP_URL_HOST );
+
+		// If is_ssl() is true in WP but HTTPS/XFP not populated in test stubs, ensure https.
+		$server = $_SERVER;
+		if ( ! isset( $server['HTTPS'] ) && function_exists( 'is_ssl' ) && is_ssl() ) {
+			$server['HTTPS'] = 'on';
 		}
 
-		parse_str( isset( $parts['query'] ) ? (string) $parts['query'] : '', $params );
-
-		$whitelist = Options::parseLines( (string) ( $sett['query_whitelist'] ?? '' ) );
-		$keep      = array();
-		foreach ( $whitelist as $k ) {
-			if ( isset( $params[ $k ] ) ) {
-				$keep[ $k ] = $params[ $k ];
-			}
-		}
-		ksort( $keep );
-		$query = $keep ? http_build_query( $keep ) : '';
-
-		$view = 'd';
-		if ( ! empty( $sett['mobile_cache'] ) && self::isMobile() ) {
-			$view = 'm';
-		}
-
-		// TranslatePress may carry the visitor language in a cookie. Folding
-		// its (strictly validated) value into the key keeps language views
-		// from leaking across visitors; unknown values are ignored.
-		$trp = '';
-		if ( isset( $_COOKIE['trp_language'] ) && is_string( $_COOKIE['trp_language'] )
-			&& preg_match( '/^[a-zA-Z]{2,3}(_[a-zA-Z]{2,6})?$/', $_COOKIE['trp_language'] ) ) {
-			$trp = '|trp:' . strtolower( $_COOKIE['trp_language'] );
-		}
-
-		$key = $scheme . '://' . $host . $path . ( '' !== $query ? '?' . $query : '' ) . $trp;
-		return array( $key, 'm' === $view );
+		return KeyNormalizer::buildDescriptor( $server, $_COOKIE, $cfg, $fallbackHost );
 	}
 
 	public static function isMobile(): bool {
-		$ua = isset( $_SERVER['HTTP_USER_AGENT'] ) ? (string) $_SERVER['HTTP_USER_AGENT'] : '';
-		if ( '' === $ua ) {
-			return false;
-		}
-		return (bool) preg_match( '/(mobile|android|iphone|ipod|kindle|silk|blackberry|opera mini|opera mobi|iemobile|windows phone)/i', $ua );
+		return KeyNormalizer::isMobileRequest( $_SERVER );
 	}
 }

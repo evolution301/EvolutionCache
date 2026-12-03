@@ -1,13 +1,20 @@
 <?php
 /**
- * Output pipeline: buffers the rendered page once per cache miss, applies
- * optimization modules (each individually fail-open) and stores the result.
+ * Output pipeline: buffers the rendered page once per cache miss, orchestrates
+ * v2.0 frontend optimization modules in strict deterministic order (each
+ * independently fail-open), commits <head> Slot 1/2/3 injections, emits MISS
+ * & LiteSpeed headers, and writes the cached page.
+ *
  * Cache hits never reach WordPress at all (see advanced-cache.php).
  *
  * @package FeatherCache
  */
 
 namespace FeatherCache;
+
+use FeatherCache\Html\HeadInjector;
+use FeatherCache\Html\HtmlContext;
+use FeatherCache\Html\SafeScanner;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -16,18 +23,50 @@ final class HtmlPipeline {
 	/** @var array<string,bool> */
 	private static $logged = array();
 
+	/**
+	 * Lazily load v2.0 Html/* and Opt/* modules so bare `require` ordering in
+	 * tests or legacy bootstraps can never trigger duplicate class declarations.
+	 */
+	private static function ensureModulesLoaded(): void {
+		$map = array(
+			'\\FeatherCache\\Html\\SafeScanner'  => __DIR__ . '/Html/SafeScanner.php',
+			'\\FeatherCache\\Html\\HtmlContext'  => __DIR__ . '/Html/HtmlContext.php',
+			'\\FeatherCache\\Html\\HeadInjector' => __DIR__ . '/Html/HeadInjector.php',
+			'\\FeatherCache\\Opt\\CssMinifier'   => __DIR__ . '/Opt/CssMinifier.php',
+			'\\FeatherCache\\Opt\\CssSplitter'   => __DIR__ . '/Opt/CssSplitter.php',
+			'\\FeatherCache\\Opt\\FontMetrics'   => __DIR__ . '/Opt/FontMetrics.php',
+			'\\FeatherCache\\Opt\\Fonts'         => __DIR__ . '/Opt/Fonts.php',
+			'\\FeatherCache\\Opt\\ImageQueue'    => __DIR__ . '/Opt/ImageQueue.php',
+			'\\FeatherCache\\Opt\\Embeds'        => __DIR__ . '/Opt/Embeds.php',
+			'\\FeatherCache\\Opt\\Sections'      => __DIR__ . '/Opt/Sections.php',
+		);
+		foreach ( $map as $class => $file ) {
+			if ( ! class_exists( $class, false ) && is_file( $file ) ) {
+				require_once $file;
+			}
+		}
+	}
+
 	public static function boot(): void {
+		self::ensureModulesLoaded();
+
+		// SWR background revalidator detaches after 50ms handoff; keep rendering to disk.
+		if ( defined( 'FEATHERCACHE_REVALIDATE_BYPASS' ) && FEATHERCACHE_REVALIDATE_BYPASS ) {
+			@ignore_user_abort( true );
+		}
+
 		$sett = Options::all();
 
-		$cssActive = ! empty( $sett['css_minify'] ) || ! empty( $sett['css_defer'] ) || '' !== trim( (string) $sett['critical_css'] );
-		$jsActive  = 'off' !== $sett['js_mode'];
-		$imgActive = ! empty( $sett['img_lazy'] ) || ! empty( $sett['img_lcp_preload'] );
-
-		if ( empty( $sett['page_cache'] ) && ! $cssActive && ! $jsActive && ! $imgActive && empty( $sett['minify_html'] ) ) {
+		if ( ! self::anyModuleActive( $sett ) ) {
 			return; // Every module disabled — do not buffer at all.
 		}
 
-		if ( ! CacheRules::isCacheableRequest( $sett ) ) {
+		// v2.0 decouples frontend optimization from page_cache=0 via CacheRules::isOptimizableRequest().
+		if ( method_exists( CacheRules::class, 'isOptimizableRequest' ) ) {
+			if ( ! CacheRules::isOptimizableRequest( $sett ) ) {
+				return;
+			}
+		} elseif ( ! CacheRules::isCacheableRequest( $sett ) ) {
 			return;
 		}
 
@@ -35,107 +74,194 @@ final class HtmlPipeline {
 	}
 
 	/**
-	 * ob_start callback. Runs once per page render.
+	 * ob_start callback. Runs once per cache-miss page render.
 	 */
 	public static function process( string $html ): string {
 		try {
-			$sett   = Options::all();
+			// Guard against REST/AJAX/XML-RPC defined after plugins_loaded (-999999).
+			if ( defined( 'REST_REQUEST' ) || defined( 'DOING_AJAX' ) || defined( 'XMLRPC_REQUEST' ) ) {
+				return $html;
+			}
+			if ( function_exists( 'headers_list' ) ) {
+				foreach ( headers_list() as $hdr ) {
+					if ( 0 === stripos( $hdr, 'content-type:' ) && false === stripos( $hdr, 'text/html' ) ) {
+						return $html;
+					}
+				}
+			}
 
-			// http_response_code() returns false in CLI / after output — PHP
-			// defaults to 200, so normalize false/0 → 200.
+			self::ensureModulesLoaded();
+			$sett = Options::all();
+
+			// http_response_code() returns false in CLI / after output — normalize false/0 -> 200.
 			$rc     = function_exists( 'http_response_code' ) ? http_response_code() : 200;
 			$status = ( is_int( $rc ) && $rc > 0 ) ? $rc : 200;
 
-			// Absurdly large pages are left untouched (CPU/memory guard).
+			// Absurdly small or large pages are left untouched (CPU/memory guard).
 			if ( strlen( $html ) < 500 || strlen( $html ) > 4 * 1024 * 1024 ) {
 				return $html;
 			}
-			if ( false === stripos( $html, '<html' ) ) {
+			$trimmedStart = ltrim( $html, " \t\n\r\0\x0B\xEF\xBB\xBF" );
+			if ( '' === $trimmedStart || '<' !== $trimmedStart[0] || false === stripos( $html, '<html' ) ) {
 				return $html;
 			}
 
-			$cacheable = CacheRules::isCacheableResponse( $status );
+			// Resolve full normalized key descriptor (returns null on invalid Host/URI/query -> never poisons homepage!).
+			$desc = CacheKey::buildDetailed( $sett );
 
-			// Optimization modules — each one independently fail-open.
-			$cssActive = ! empty( $sett['css_minify'] ) || ! empty( $sett['css_defer'] ) || '' !== trim( (string) $sett['critical_css'] );
-			$jsActive  = 'off' !== $sett['js_mode'];
-			$imgActive = ! empty( $sett['img_lazy'] ) || ! empty( $sett['img_lcp_preload'] );
+			// Determine cacheability separately from frontend optimization!
+			$cacheable = ( null !== $desc )
+				&& ! empty( $sett['page_cache'] )
+				&& CacheRules::isCacheableRequest( $sett )
+				&& CacheRules::isCacheableResponse( $status );
 
-			$out = self::apply( array( Opt\Css::class, 'process' ), $html, $sett, $cssActive );
-			$out = self::apply( array( Opt\Js::class, 'process' ), $out, $sett, $jsActive );
-			$out = self::apply( array( Opt\Images::class, 'process' ), $out, $sett, $imgActive );
-			$out = self::apply( array( Opt\A11y::class, 'process' ), $out, $sett, true );
-			$out = self::apply( array( __CLASS__, 'minifyHtml' ), $out, $sett, ! empty( $sett['minify_html'] ) );
+			if ( null !== $desc ) {
+				$key           = (string) $desc['key'];
+				$mobile        = (bool) $desc['mobile'];
+				$hasLangCookie = (bool) $desc['trp_cookie'];
+				$reqPath       = (string) $desc['path'];
+				$reqUrl        = $desc['scheme'] . '://' . $desc['host'] . $desc['path']
+					. ( '' !== $desc['query'] ? '?' . $desc['query'] : '' );
+			} else {
+				$key           = '';
+				$mobile        = ! empty( $sett['mobile_cache'] ) && CacheKey::isMobile();
+				$hasLangCookie = false;
+				$reqUri        = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+				$reqPath       = (string) ( parse_url( $reqUri, PHP_URL_PATH ) ?: '/' );
+				$reqUrl        = self::buildRequestUrl( $reqUri );
+			}
 
-			if ( $cacheable && ! empty( $sett['page_cache'] ) ) {
-				self::storePage( $out, $sett );
+			// Single-pass structural analysis & HeadInjector shared across all optimizers.
+			$ctx  = HtmlContext::analyze( $html, $reqUrl, $reqPath, $mobile );
+			$head = new HeadInjector( $ctx );
+
+			$fontsActive = self::isFontsActive( $sett );
+			$cssActive   = self::isCssActive( $sett );
+			$imgActive   = self::isImagesActive( $sett );
+			$embedActive = ! isset( $sett['embed_facade'] ) || ! empty( $sett['embed_facade'] );
+			$secActive   = ( ! isset( $sett['section_cv_auto'] ) || ! empty( $sett['section_cv_auto'] ) ) || ! empty( $sett['speculation_rules'] );
+			$a11yActive  = ! isset( $sett['a11y_fix'] ) || ! empty( $sett['a11y_fix'] );
+			$jsActive    = 'off' !== (string) ( $sett['js_mode'] ?? 'delay' );
+			$minifyHtml  = ! empty( $sett['minify_html'] );
+
+			// Strict deterministic v2.0 execution order (each step independently fail-open):
+			// HtmlContext -> Fonts -> Css -> Images -> Embeds -> Sections -> A11y -> Js -> HeadInjector::commit -> minifyHtml
+			$out = self::apply(
+				function ( string $h ) use ( $sett, $ctx, $head ) {
+					return Opt\Fonts::process( $h, $sett, $ctx, $head );
+				},
+				$html,
+				$fontsActive,
+				'fonts'
+			);
+			$out = self::apply(
+				function ( string $h ) use ( $sett, $ctx, $head ) {
+					return Opt\Css::process( $h, $sett, $ctx, $head );
+				},
+				$out,
+				$cssActive,
+				'css'
+			);
+			$out = self::apply(
+				function ( string $h ) use ( $sett, $ctx, $head ) {
+					return Opt\Images::process( $h, $sett, $ctx, $head );
+				},
+				$out,
+				$imgActive,
+				'images'
+			);
+			$out = self::apply(
+				function ( string $h ) use ( $sett, $ctx ) {
+					return Opt\Embeds::process( $h, $sett, $ctx );
+				},
+				$out,
+				$embedActive,
+				'embeds'
+			);
+			$out = self::apply(
+				function ( string $h ) use ( $sett, $ctx ) {
+					return Opt\Sections::process( $h, $sett, $ctx );
+				},
+				$out,
+				$secActive,
+				'sections'
+			);
+			$out = self::apply(
+				function ( string $h ) use ( $sett ) {
+					return Opt\A11y::process( $h, $sett );
+				},
+				$out,
+				$a11yActive,
+				'a11y'
+			);
+			$out = self::apply(
+				function ( string $h ) use ( $sett ) {
+					return Opt\Js::process( $h, $sett );
+				},
+				$out,
+				$jsActive,
+				'js'
+			);
+			$out = self::apply(
+				function ( string $h ) use ( $head ) {
+					return $head->commit( $h );
+				},
+				$out,
+				true,
+				'head'
+			);
+			$out = self::apply(
+				function ( string $h ) use ( $sett ) {
+					return self::minifyHtml( $h, $sett );
+				},
+				$out,
+				$minifyHtml,
+				'minifyHtml'
+			);
+
+			// Emit MISS/REVALIDATED headers & store cached page ONLY when cacheable and headers are clean.
+			$isSwrRebuild = defined( 'FEATHERCACHE_REVALIDATE_BYPASS' ) && FEATHERCACHE_REVALIDATE_BYPASS;
+			if ( $cacheable && ! headers_sent() ) {
+				$preloadLinks = $head->httpLinkHeaders();
+
+				if ( class_exists( '\\FeatherCache\\ServerBridge' ) && method_exists( ServerBridge::class, 'emitCacheHeaders' ) ) {
+					ServerBridge::emitCacheHeaders( (int) ( $sett['cache_ttl'] ?? 3600 ), $reqPath, $mobile, $hasLangCookie, $isSwrRebuild );
+				} elseif ( ! empty( $sett['serve_header'] ) ) {
+					@header( 'X-FeatherCache: ' . ( $isSwrRebuild ? 'REVALIDATED' : 'MISS' ) . ' (' . ( $mobile ? 'm' : 'd' ) . ')' );
+				}
+				foreach ( $preloadLinks as $linkHeader ) {
+					@header( 'Link: ' . $linkHeader, false );
+				}
+
+				self::storePage( $out, $sett, $key, $mobile, $reqUrl, $reqPath, $preloadLinks, $hasLangCookie );
+			} elseif ( $cacheable && ( 'cli' === PHP_SAPI || $isSwrRebuild ) ) {
+				// Allow CLI test harness (tests/run-tests.php) and detached SWR rebuilds to write cache cleanly.
+				self::storePage( $out, $sett, $key, $mobile, $reqUrl, $reqPath, $head->httpLinkHeaders(), $hasLangCookie );
 			}
 
 			return $out;
 		} catch ( \Throwable $e ) {
 			self::log( 'pipeline: ' . $e->getMessage() );
-			return $html; // Fail-open: serve the original HTML untouched.
+			return $html; // Fail-open: serve original HTML untouched.
 		}
-	}
-
-	private static function apply( callable $fn, string $html, array $sett, bool $enabled ): string {
-		if ( ! $enabled ) {
-			return $html;
-		}
-		try {
-			$result = call_user_func( $fn, $html, $sett );
-			return ( is_string( $result ) && '' !== $result ) ? $result : $html;
-		} catch ( \Throwable $e ) {
-			self::log( 'module failed: ' . $e->getMessage() );
-			return $html;
-		}
-	}
-
-	private static function storePage( string $html, array $sett ): void {
-		list( $key, $mobile ) = CacheKey::build( $sett );
-
-		$contentType = 'text/html; charset=UTF-8';
-		foreach ( headers_list() as $header ) {
-			if ( 0 === stripos( $header, 'content-type:' ) ) {
-				$contentType = trim( substr( $header, 13 ) );
-				break;
-			}
-		}
-
-		CacheStore::writePage(
-			$mobile,
-			$key,
-			$html,
-			$contentType,
-			(int) $sett['cache_ttl'],
-			! empty( $sett['gzip'] )
-		);
 	}
 
 	/**
-	 * Conservative HTML minification: strips comments (keeps MSO conditionals)
-	 * and collapses redundant whitespace runs. Never touches the content of
-	 * <pre>, <textarea>, <script>, <style> or <noscript>.
+	 * Conservative HTML minification using SafeScanner (O(N) zero-backtrack
+	 * raw-block shielding): strips non-conditional comments and collapses
+	 * redundant line whitespace without touching <pre>, <textarea>, <script>,
+	 * <style>, <noscript>, <template>, or <svg>.
 	 */
 	public static function minifyHtml( string $html, array $sett ): string {
-		$tokens = array();
-
-		$protected = preg_replace_callback(
-			'#<(pre|textarea|script|style|noscript)\b[^>]*>.*?</\1>#is',
-			function ( $m ) use ( &$tokens ) {
-				$key            = "\x02FC" . count( $tokens ) . "\x02";
-				$tokens[ $key ] = $m[0];
-				return $key;
-			},
-			$html
+		self::ensureModulesLoaded();
+		// Shield raw blocks (keep comments unshielded so we can strip non-IE ones cleanly).
+		list( $protected, $vault ) = SafeScanner::shieldRawBlocks(
+			$html,
+			array( 'pre', 'textarea', 'script', 'style', 'noscript', 'template', 'svg' ),
+			false
 		);
 
-		if ( ! is_string( $protected ) ) {
-			return $html; // Regex failure — original HTML out.
-		}
-
-		// Remove comments except IE/Outlook conditionals (possessive + avoids
-		// quadratic backtracking on unterminated comments).
+		// Remove comments except IE/Outlook conditionals (possessive quantifier avoids quadratic backtracking).
 		$minified = preg_replace( '/<!--(?!\s*(?:\[if [^\]]+]|<!\[endif|<\/?\[))(?:(?!-->).)*+-->/s', '', $protected );
 		if ( is_string( $minified ) ) {
 			$minified = preg_replace( '/[ \t]*\r?\n[ \t]*/', "\n", $minified );
@@ -147,20 +273,124 @@ final class HtmlPipeline {
 			return $html;
 		}
 
-		if ( $tokens ) {
-			$minified = strtr( $minified, $tokens );
-		}
-
-		return $minified;
+		return SafeScanner::restore( $minified, $vault );
 	}
 
 	public static function log( string $message ): void {
 		if ( isset( self::$logged[ $message ] ) ) {
-			return; // One line per message per request.
+			return;
 		}
 		self::$logged[ $message ] = true;
 		if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
 			error_log( '[FeatherCache] ' . $message ); // phpcs:ignore
+		}
+	}
+
+	private static function apply( callable $fn, string $html, bool $enabled, string $label ): string {
+		if ( ! $enabled ) {
+			return $html;
+		}
+		try {
+			$result = $fn( $html );
+			return ( is_string( $result ) && '' !== $result ) ? $result : $html;
+		} catch ( \Throwable $e ) {
+			self::log( 'module[' . $label . '] failed: ' . $e->getMessage() );
+			return $html;
+		}
+	}
+
+	private static function anyModuleActive( array $sett ): bool {
+		return ! empty( $sett['page_cache'] )
+			|| self::isFontsActive( $sett )
+			|| self::isCssActive( $sett )
+			|| self::isImagesActive( $sett )
+			|| ( ! isset( $sett['embed_facade'] ) || ! empty( $sett['embed_facade'] ) )
+			|| ( ! isset( $sett['section_cv_auto'] ) || ! empty( $sett['section_cv_auto'] ) )
+			|| ! empty( $sett['speculation_rules'] )
+			|| ( ! isset( $sett['a11y_fix'] ) || ! empty( $sett['a11y_fix'] ) )
+			|| 'off' !== (string) ( $sett['js_mode'] ?? 'delay' )
+			|| ! empty( $sett['minify_html'] );
+	}
+
+	private static function isFontsActive( array $sett ): bool {
+		return ! empty( $sett['fonts_preconnect'] )
+			|| ( ! isset( $sett['fonts_preload'] ) || ! empty( $sett['fonts_preload'] ) )
+			|| ( ! isset( $sett['fonts_metric_override'] ) || ! empty( $sett['fonts_metric_override'] ) )
+			|| ! empty( $sett['fonts_hero_optional'] );
+	}
+
+	private static function isCssActive( array $sett ): bool {
+		return ! empty( $sett['css_minify'] )
+			|| ! empty( $sett['css_defer'] )
+			|| ( ! isset( $sett['css_inline_optimize'] ) || ! empty( $sett['css_inline_optimize'] ) )
+			|| ( ! isset( $sett['css_auto_critical'] ) || ! empty( $sett['css_auto_critical'] ) )
+			|| ( ! isset( $sett['css_rucss_core'] ) || ! empty( $sett['css_rucss_core'] ) )
+			|| ( ! isset( $sett['css_font_display'] ) || ! empty( $sett['css_font_display'] ) )
+			|| ! empty( $sett['no_trans_boot'] )
+			|| '' !== trim( (string) ( $sett['critical_css'] ?? '' ) );
+	}
+
+	private static function isImagesActive( array $sett ): bool {
+		return ! empty( $sett['img_lazy'] )
+			|| ! empty( $sett['img_lcp'] )
+			|| ! empty( $sett['img_lcp_preload'] )
+			|| ! empty( $sett['img_resize'] )
+			|| ( ! isset( $sett['img_dimensions'] ) || ! empty( $sett['img_dimensions'] ) )
+			|| ( ! isset( $sett['img_sizes_fix'] ) || ! empty( $sett['img_sizes_fix'] ) )
+			|| ( ! isset( $sett['img_avif_webp'] ) || ! empty( $sett['img_avif_webp'] ) );
+	}
+
+	private static function buildRequestUrl( string $reqUri ): string {
+		$scheme = ( function_exists( 'is_ssl' ) && is_ssl() ) ? 'https' : 'http';
+		$host   = (string) ( $_SERVER['HTTP_HOST'] ?? parse_url( function_exists( 'home_url' ) ? home_url() : 'https://localhost', PHP_URL_HOST ) );
+		if ( '' === $host ) {
+			$host = 'localhost';
+		}
+		return $scheme . '://' . $host . $reqUri;
+	}
+
+	private static function storePage(
+		string $html,
+		array $sett,
+		string $key,
+		bool $mobile,
+		string $reqUrl,
+		string $reqPath,
+		array $preloadLinks,
+		bool $hasTrpCookie
+	): void {
+		$contentType = 'text/html; charset=UTF-8';
+		if ( function_exists( 'headers_list' ) ) {
+			foreach ( headers_list() as $header ) {
+				if ( 0 === stripos( $header, 'content-type:' ) ) {
+					$contentType = trim( substr( $header, 13 ) );
+					break;
+				}
+			}
+		}
+
+		$ttl       = (int) ( $sett['cache_ttl'] ?? 3600 );
+		$extraMeta = array(
+			'preload_links' => $preloadLinks,
+			'url'           => $reqUrl,
+			'trp_cookie'    => $hasTrpCookie,
+		);
+
+		// Support v2.0 signature CacheStore::writePage($key, $html, $ttl, $mobile, $contentType, $extraMeta)
+		// while remaining fail-safe against v1.3.3 signature during concurrent upgrades.
+		try {
+			$ref    = new \ReflectionMethod( CacheStore::class, 'writePage' );
+			$params = $ref->getParameters();
+			$first  = isset( $params[0] ) ? $params[0]->getName() : '';
+
+			if ( 'mobile' === $first ) {
+				// Legacy v1.3.3 order: ($mobile, $key, $html, $contentType, $ttl, $gzip)
+				CacheStore::writePage( $mobile, $key, $html, $contentType, $ttl, ! empty( $sett['gzip'] ) );
+			} else {
+				CacheStore::writePage( $key, $html, $ttl, $mobile, $contentType, $extraMeta );
+			}
+		} catch ( \Throwable $e ) {
+			self::log( 'storePage: ' . $e->getMessage() );
 		}
 	}
 }

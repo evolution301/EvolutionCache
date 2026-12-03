@@ -1,111 +1,161 @@
 # AGENTS.md — AI takeover guide for EvolutionCache / EvolutionCache AI 接管指南
 
 This file teaches AI agents (Codex, ZCode, Claude Code, WorkBuddy, Cursor, …) how to
-manage the **EvolutionCache** WordPress plugin. 本文指导 AI 代理管理 EvolutionCache 插件。
+manage the **EvolutionCache** (v2.0) WordPress plugin safely. 本文指导 AI 代理管理 EvolutionCache v2.0 插件。
 
 ---
 
 ## 1. What this plugin is / 插件简介
 
-EvolutionCache is a lightweight full-page cache + front-end optimizer. All user-facing
-operations are available through two machine interfaces:
+EvolutionCache v2.0 is a lightweight full-page cache + dual-100 front-end optimizer built
+for modern AI-generated WordPress sites. All user-facing operations are available through
+two machine interfaces:
 
 | Interface | Best for | Auth |
 |---|---|---|
-| REST API `/wp-json/evolutioncache/v1/*` | HTTP-capable agents | WordPress Application Password (Basic) or cookie+nonce |
+| REST API `/wp-json/evolutioncache/v1/*` | HTTP-capable agents | `X-EvolutionCache-Key` header (preferred), WordPress Application Password (Basic), or cookie+nonce |
 | WP-CLI `wp evolutioncache …` | SSH / server agents | none (server user) |
 
 ## 2. REST API / REST 接口
 
 Base: `https://<site>/wp-json/evolutioncache/v1`
-All routes require `manage_options` (use an Application Password:
-WP Admin → Users → Profile → Application Passwords).
+All routes require `manage_options` OR a valid `X-EvolutionCache-Key` secret header
+(visible in WP Admin → EvolutionCache; rotate immediately if leaked — rotation also
+rotates the internal SWR revalidation HMAC secret).
 
 | Endpoint | Method | Purpose / 用途 |
 |---|---|---|
-| `/status` | GET | Version, cache state, drop-in state, file count/bytes, last flush/warm, endpoint list |
-| `/flush` | POST | Purge all cached pages / 清空整页缓存 |
-| `/warm` | POST | Queue sitemap warm-up; optional JSON body `{"limit": 100}` |
-| `/settings` | GET | Current settings (read-only) |
+| `/status` | GET | Version, cache/drop-in state, Brotli/LiteSpeed detection, SWR/purge mode, file count/bytes, warmer progress, endpoint directory |
+| `/flush` | POST | Hard purge all cached pages; optional JSON body `{"assets": true}` also clears generated `assets/` |
+| `/purge` | POST | Targeted URL purge `{"urls": ["/path/", ...], "soft": false}` (max 100 same-site URLs/paths; collapses `/page/N/`; `soft: true` triggers SWR refresh) |
+| `/warm` | POST | Queue resumable sitemap warm-up; optional JSON body `{"limit": 100, "reset": true}` (does NOT mutate saved `warmer_limit`) |
+| `/warmer` | GET | Live cursor-based warmer progress (`running`, `total`, `cursor`, `done`, `skipped`, `failed`) |
+| `/critical-css` | POST | Push Mode B precomputed Critical CSS for a path: `{"path": "/", "css": "...", "mobile": false}` (sanitized, capped 64KB, soft-purges path) |
+| `/settings` | GET | Current settings (read-only; `api_key` is masked, never returned in plaintext) |
 
 Examples / 示例:
 
 ```bash
-curl -u "admin:APPPASSWORD" https://example.com/wp-json/evolutioncache/v1/status
-curl -u "admin:APPPASSWORD" -X POST https://example.com/wp-json/evolutioncache/v1/flush
-curl -u "admin:APPPASSWORD" -X POST -H "Content-Type: application/json" \
-     -d '{"limit":100}' https://example.com/wp-json/evolutioncache/v1/warm
+KEY="YOUR_EVOLUTIONCACHE_API_KEY"
+curl -H "X-EvolutionCache-Key: $KEY" https://example.com/wp-json/evolutioncache/v1/status
+curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"urls":["/leather-sofa-manufacturer/","/ar/"]}' https://example.com/wp-json/evolutioncache/v1/purge
+curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"assets":false}' https://example.com/wp-json/evolutioncache/v1/flush
+curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"limit":150,"reset":true}' https://example.com/wp-json/evolutioncache/v1/warm
+curl -H "X-EvolutionCache-Key: $KEY" https://example.com/wp-json/evolutioncache/v1/warmer
+curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"path":"/","css":"body{margin:0}","mobile":false}' https://example.com/wp-json/evolutioncache/v1/critical-css
 ```
 
 ## 3. WP-CLI / WP-CLI 命令
 
 ```bash
-wp evolutioncache status          # page_cache, drop-in, WP_CACHE, files, last flush/warm
-wp evolutioncache flush           # purge all cached pages + rebuild runtime config
-wp evolutioncache warm --limit=50 # crawl sitemap and pre-build cache
-wp evolutioncache config          # rewrite cache/feathercache/config.json
+wp evolutioncache status                              # version, drop-in, WP_CACHE, Brotli, LiteSpeed, files, warmer cursor
+wp evolutioncache purge /page-a/ /ar/page-a/ [--soft] # targeted URL + variant invalidation
+wp evolutioncache flush [--assets]                    # hard purge all cached pages (+ optional assets/)
+wp evolutioncache warm --limit=200 --budget=0 --reset # cursor-based warm-up (budget=0 unlimited in CLI)
+wp evolutioncache config                              # rewrite config.json v3 & refresh standalone drop-in
 ```
 
 (`wp feathercache …` works as a legacy alias.)
 
 ## 4. Recommended agent playbook / 建议的标准操作流程
 
-After content deploys / 内容发布后:
+After updating specific pages / 单页或多页发布后（优先精准清除，避免误伤全站缓存）:
 
 ```bash
-wp evolutioncache flush && wp evolutioncache warm --limit=100
+wp evolutioncache purge /updated-page/ /ar/updated-page/ && wp evolutioncache warm --limit=50
+```
+
+After theme / global CSS / plugin deploy / 全局改动后:
+
+```bash
+wp evolutioncache flush --assets && wp evolutioncache warm --limit=200 --budget=0 --reset
 ```
 
 Health check / 健康检查:
 
 ```bash
-curl -sI https://example.com/ | grep -i x-feather   # expect: X-FeatherCache: HIT (d)
-curl -s -u "admin:APPPASSWORD" https://example.com/wp-json/evolutioncache/v1/status
+curl -sI https://example.com/ | grep -iE 'x-feather|cache-control|vary|etag|content-encoding|link:'
+curl -s -H "X-EvolutionCache-Key: $KEY" https://example.com/wp-json/evolutioncache/v1/status
 ```
 
-`X-FeatherCache: HIT (d|m)` means the page cache is serving; absence means the last
-request was dynamic (logged-in, POST, excluded URL, or cache was just flushed).
+`X-FeatherCache: HIT (d|m)` means fresh page-cache hit; `HIT-304` means ETag/IMS revalidated;
+`STALE` / `STALE-REVALIDATING` means SWR served stale with `private, no-store` while a clean
+same-origin background process rebuilds; `MISS (d|m)` means rendered dynamically and stored.
 
 ## 5. Repository layout / 仓库结构
 
 ```
-feathercache.php      Plugin bootstrap (hooks, activation, upgrade routine)
-advanced-cache.php    Drop-in — serves cached pages before WP boots (self-contained)
-includes/Options.php  Settings defaults + whitelist sanitizer
-includes/CacheStore.php  SHA-256 addressed page/asset storage, atomic writes, GC
-includes/CacheKey.php, CacheRules.php  Cache key + cacheability policy
-includes/Dropin.php   Installs wp-content/advanced-cache.php, config.json, WP_CACHE
-includes/HtmlPipeline.php  ob_start pipeline orchestration + HTML minify
-includes/Opt/         Css / Js / Images / A11y / Fonts optimizers
-includes/PurgeHooks.php  Content-change invalidation
-includes/Warmer.php   Sitemap crawler (SSRF-hardened: own host, 80/443 only)
-includes/Rest.php     AI endpoints (this document, section 2)
-includes/Admin.php, Cli.php  Admin UI + WP-CLI
-tests/                Portable harness: php tests/run-tests.php
+feathercache.php          Plugin bootstrap (plugins_loaded -999999 OB, OPcache invalidate, upgrade)
+advanced-cache.php        Standalone drop-in source (IIFE, zero WP funcs, pure-body br/gz/html, SWR)
+uninstall.php             Clean full removal (drop-in, WP_CACHE, options, crons, cache dir)
+includes/
+  KeyNormalizer.php       Pure-PHP (zero WP funcs) URL/host/scheme/query/cookie/multilingual normalizer
+  Options.php             47-key schema (45 UI controls), strict BOOL/INT/ENUM/RULE/CSS sanitizer, patch(), rotateApiKey()
+  CacheStore.php          SHA-256 pure-body storage (.meta.json/.html/.gz/.br), locks, Critical CSS, stats breakdown, GC
+  CacheKey.php            WP-context wrapper delegating to KeyNormalizer
+  CacheRules.php          isOptimizableRequest() (decoupled from page_cache) + isCacheableRequest/Response
+  Dropin.php              Standalone wp-content/advanced-cache.php installer + flock-guarded config.json v3
+  PurgeIndex.php          Zero-SQL SHA-256 reverse index (path -> variants, /page/N/ collapse, O(1) purge)
+  PurgeHooks.php          Per-request deduplicated shutdown smart/full invalidation
+  ServerBridge.php        Hostinger/LiteSpeed X-LiteSpeed-* response-header synergy + WP purge actions
+  Warmer.php              Cursor-resumable, SSRF-hardened, CDATA+hreflang multilingual async warmer
+  Rest.php                7 AI REST endpoints (/wp-json/evolutioncache/v1/*)
+  Admin.php, Cli.php      4-tab Bento Admin UI (includes/Assets/admin.{css,js}) + toolbar dropdown + WP-CLI
+  Assets/
+    admin.css, admin.js   CSP-safe, RTL-native, WCAG AA Admin UI assets (enqueued only on plugin page)
+  HtmlPipeline.php        Deterministic fail-open pipeline orchestrator + HTML minify
+  Html/
+    SafeScanner.php       WP_HTML_Tag_Processor + O(N) fallback shielding raw blocks (<script>/<style>/...)
+    HtmlContext.php       Single-pass lang/script/RTL/above-fold/preload DOM analyzer
+    HeadInjector.php      14KB golden-window Slot 1/2/3 injector (after charset/viewport) + 103 Link headers
+  Opt/
+    CssMinifier.php       O(N) lexical CSS minifier (calc+, :hover, @font-face ;, relative url(), dedupe)
+    CssSplitter.php       Zero-headless <=20KB Critical CSS splitter + RTL-safe cascade guard + core RUCSS
+    Css.php               CSS pipeline orchestrator (in-place body <style>, Mode B priority, media=print)
+    Js.php                In-place type="text/ec-delay", 12s/0ms timeout, ordered replay, exclude->defer + -js-extra
+    ImageQueue.php        Async multi-breakpoint 384/480/768/1024w AVIF/WebP + SVG/raster dimensions registry
+    Images.php            Smart LCP (skip logo/flags), sizes fix, paired width+height, Slot 1 imagesrcset
+    Embeds.php            YouTube/Vimeo static Facade + deferred autoplay <video>
+    FontMetrics.php       Top-50 static font Metric Override fallback table (zero outbound requests)
+    Fonts.php             On-demand preconnect (crossorigin), script-aware preload stripping, hero optional
+    Sections.php          Safe below-fold <section> content-visibility:auto + anchor fix + optional Speculation Rules
+    A11y.php              WCAG 2.5.3 decoded slug aria-labels, empty icon links, decorative SVG, rel=noopener
+tests/
+  run-tests.php           Phase A portable unit, pipeline & Admin UI harness (189 assertions, zero DB/web server)
+  serve-test.php          Phase B real-HTTP drop-in E2E verifier (23 assertions via ephemeral php -S)
+  wp-stubs.php            Minimal WP stubs for standalone PHP 7.4–8.4 testing
 ```
 
 ## 6. Safety invariants — agents MUST NOT break / 安全约束（AI 不得破坏）
 
 1. **Fail-open**: any optimizer error must return the original HTML. Never swallow
    this fallback.
-2. **No user input in file paths**: cache paths are SHA-256 of normalized keys only.
-3. **Capability + nonce on every mutating action** (`manage_options`).
-4. **SSRF**: the warmer only requests the site's own host, ports 80/443, no redirects.
-5. **No eval / no SQL / no telemetry / no external requests** — keep it that way.
-6. The drop-in `advanced-cache.php` must never call WordPress functions (it runs
-   before WP boots).
+2. **No user input in file paths**: cache, index, lock, and critical-CSS paths are
+   SHA-256 of normalized keys only; asset names are strictly basename-validated.
+3. **Capability + nonce on every mutating action** (`manage_options` + nonce / `X-EvolutionCache-Key`;
+   dashboard actions use POST forms).
+4. **SSRF**: the warmer and SWR revalidator only request the site's own host, ports
+   80/443, no redirects, and reject private/loopback IPs.
+5. **No eval / no SQL / no telemetry / no external requests** — keep it that way (1A rule).
+6. The drop-in `advanced-cache.php` (and `includes/KeyNormalizer.php`) must never call
+   WordPress functions and `wp-content/advanced-cache.php` must remain single-file self-contained.
 7. Bump `FEATHERCACHE_VERSION` and `Plugin::upgrade()` together when changing
    defaults for existing installs.
 
 ## 7. Local development / 本地开发
 
 ```bash
-php tests/run-tests.php   # 51 assertions, no DB or web server needed (WP stubs included)
-php -l <file>             # lint any file
+php tests/run-tests.php   # Phase A: 189 assertions, no DB or web server needed
+php tests/serve-test.php  # Phase B: 23 real-HTTP drop-in assertions (ephemeral php -S)
+php -l <file>             # lint any file (CI runs across PHP 7.4 / 8.2 / 8.4)
 ```
 
 Build the distributable zip (folder `feathercache/` must be the archive root,
-forward slashes — do NOT use PowerShell Compress-Archive, it breaks WP installs):
+forward slashes — do NOT use PowerShell `Compress-Archive`, it breaks WP installs):
 
 ```bash
 tar -a -c -f evolutioncache.zip feathercache

@@ -1,7 +1,13 @@
 <?php
 /**
  * WP-CLI commands:
- *   wp feathercache flush|warm|status|config
+ *   wp evolutioncache status
+ *   wp evolutioncache flush [--assets]
+ *   wp evolutioncache purge <url>... [--soft]
+ *   wp evolutioncache warm [--limit=200] [--budget=0] [--reset]
+ *   wp evolutioncache config
+ *
+ * (`wp feathercache ...` works as a legacy alias.)
  *
  * @package FeatherCache
  */
@@ -17,56 +23,106 @@ final class Cli {
 			return;
 		}
 		\WP_CLI::add_command( 'evolutioncache', array( __CLASS__, 'dispatch' ) );
-		\WP_CLI::add_command( 'feathercache', array( __CLASS__, 'dispatch' ) ); // Legacy alias.
+		\WP_CLI::add_command( 'feathercache', array( __CLASS__, 'dispatch' ) );
 	}
 
 	/**
-	 * Manage FeatherCache.
+	 * Manage EvolutionCache.
 	 *
 	 * ## OPTIONS
 	 *
 	 * <action>
-	 * : flush | warm | status | config
+	 * : status | flush | purge | warm | config
 	 *
-	 * ## EXAMPLES
+	 * [<urls>...]
+	 * : URLs or root-relative paths for the `purge` action.
 	 *
-	 *     wp feathercache flush
-	 *     wp feathercache warm --limit=100
+	 * [--assets]
+	 * : Also clear generated assets/ directory on `flush`.
 	 *
-	 * @param array $args       Positional args.
-	 * @param array $assocArgs  Flags.
+	 * [--soft]
+	 * : Mark purged URLs stale for SWR rebuild instead of hard deleting.
+	 *
+	 * [--limit=<n>]
+	 * : Max URLs to warm (default 200 in CLI).
+	 *
+	 * [--budget=<seconds>]
+	 * : Time budget in seconds for `warm` (0 = unlimited in CLI).
+	 *
+	 * [--reset]
+	 * : Reset warmer cursor and rebuild queue from scratch.
+	 *
+	 * @param array<int,string>   $args      Positional args.
+	 * @param array<string,mixed> $assocArgs Flags.
 	 */
 	public static function dispatch( array $args, array $assocArgs = array() ): void {
 		$action = isset( $args[0] ) ? sanitize_key( $args[0] ) : 'status';
 
 		switch ( $action ) {
 			case 'flush':
-				CacheStore::flush();
+				$includeAssets = ! empty( $assocArgs['assets'] );
+				CacheStore::flush( $includeAssets );
 				Dropin::writeConfig();
-				\WP_CLI::success( 'Cache flushed.' );
+				\WP_CLI::success( $includeAssets ? 'Cache and assets flushed.' : 'Cache flushed.' );
+				break;
+
+			case 'purge':
+				$urls = array_slice( $args, 1 );
+				if ( empty( $urls ) ) {
+					\WP_CLI::error( 'Usage: wp evolutioncache purge <url-or-path> [...] [--soft]' );
+				}
+				$soft = ! empty( $assocArgs['soft'] );
+				$res  = PurgeIndex::purgeUrls( $urls, $soft );
+				\WP_CLI::success(
+					sprintf(
+						'%s %d URL(s) (%d file(s) affected).',
+						$soft ? 'Soft-purged' : 'Purged',
+						count( $res['urls'] ),
+						(int) $res['files']
+					)
+				);
 				break;
 
 			case 'warm':
-				$limit = isset( $assocArgs['limit'] ) ? absint( $assocArgs['limit'] ) : 0;
-				Warmer::run( $limit );
-				\WP_CLI::success( 'Warm-up finished.' );
+				$limit  = isset( $assocArgs['limit'] ) ? absint( $assocArgs['limit'] ) : 0;
+				$budget = isset( $assocArgs['budget'] ) ? absint( $assocArgs['budget'] ) : 0;
+				$reset  = ! empty( $assocArgs['reset'] );
+				$st     = Warmer::run( $limit, $reset, false, $budget );
+				\WP_CLI::success(
+					sprintf(
+						'Warm-up %s: total=%d, done=%d, skipped=%d, failed=%d.',
+						! empty( $st['running'] ) ? 'paused (cursor saved)' : 'finished',
+						(int) $st['total'],
+						(int) $st['done'],
+						(int) $st['skipped'],
+						(int) $st['failed']
+					)
+				);
 				break;
 
 			case 'config':
 				Dropin::writeConfig();
-				\WP_CLI::success( 'Runtime config rewritten.' );
+				Dropin::ensureRuntime( true );
+				\WP_CLI::success( 'Runtime config & drop-in refreshed.' );
 				break;
 
 			case 'status':
 			default:
 				$s     = Options::all();
 				$stats = CacheStore::stats();
+				$w     = Warmer::status();
+				\WP_CLI::line( 'version:      ' . FEATHERCACHE_VERSION );
 				\WP_CLI::line( 'page_cache:   ' . ( ! empty( $s['page_cache'] ) ? 'on' : 'off' ) );
-				\WP_CLI::line( 'dropin:       ' . ( Dropin::isOurs() ? 'ok' : ( Dropin::foreignDropinExists() ? 'CONFLICT (foreign advanced-cache.php)' : 'missing' ) ) );
+				\WP_CLI::line( 'dropin:       ' . ( Dropin::isOurs() ? ( Dropin::isCurrentVersion() ? 'ok (v' . FEATHERCACHE_VERSION . ')' : 'outdated' ) : ( Dropin::foreignDropinExists() ? 'CONFLICT (foreign advanced-cache.php)' : 'missing' ) ) );
 				\WP_CLI::line( 'WP_CACHE:     ' . ( defined( 'WP_CACHE' ) && constant( 'WP_CACHE' ) ? 'true' : 'false' ) );
+				\WP_CLI::line( 'brotli:       ' . ( function_exists( 'brotli_compress' ) ? 'available' : 'unavailable (gzip fallback)' ) );
+				\WP_CLI::line( 'litespeed:    ' . ( ServerBridge::isLiteSpeed() ? 'detected' : 'no' ) );
+				\WP_CLI::line( 'purge_mode:   ' . $s['purge_mode'] );
+				\WP_CLI::line( 'cache_swr:    ' . (int) $s['cache_swr'] . 's' );
 				\WP_CLI::line( 'files:        ' . $stats['files'] . ' (' . size_format( $stats['bytes'] ) . ')' );
 				\WP_CLI::line( 'last_flush:   ' . ( get_option( 'feathercache_last_flush' ) ? date_i18n( 'Y-m-d H:i:s', (int) get_option( 'feathercache_last_flush' ) ) : 'never' ) );
 				\WP_CLI::line( 'last_warm:    ' . ( get_option( 'feathercache_last_warm' ) ? date_i18n( 'Y-m-d H:i:s', (int) get_option( 'feathercache_last_warm' ) ) : 'never' ) );
+				\WP_CLI::line( 'warmer_queue: ' . $w['done'] . '/' . $w['total'] . ' done, ' . $w['skipped'] . ' skipped, ' . $w['failed'] . ' failed' );
 				break;
 		}
 	}

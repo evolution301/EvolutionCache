@@ -1,7 +1,7 @@
 # EvolutionCache
 
-**Lightweight WordPress page cache & front-end optimization — AI-ready.**
-**轻量级 WordPress 整页缓存与前端性能优化 —— 为 AI 接管而生。**
+**Lightweight WordPress page cache & dual-100 front-end optimization engine for modern AI-built sites — AI-ready.**
+**面向现代 AI 建站 WordPress 的轻量级整页缓存与双 100 前端加速引擎 —— 为 AI 接管而生。**
 
 [English](#english) | [中文说明](#中文说明)
 
@@ -10,115 +10,97 @@
 <a id="english"></a>
 ## English
 
-EvolutionCache stores fully rendered pages and serves them **before WordPress even boots** (via `advanced-cache.php`), then optimizes HTML **once** on cache misses: CSS minify + defer, JS defer or defer-until-interaction, native image lazy-loading, LCP preloading, and automatic compression of oversized images.
+EvolutionCache v2.0 stores fully rendered pages as pure-body static files (`.html`, `.html.gz` level 9, `.html.br` level 9) separated from ~200B `.meta.json` metadata, and serves them **before WordPress even boots** via a single-file self-contained `advanced-cache.php` drop-in. On cache misses, a deterministic HTML5-safe optimization pipeline optimizes CSS, JS, LCP/responsive images, fonts, below-the-fold sections, and accessibility **once** — targeting 98–100 PageSpeed Insights on both Mobile and Desktop without bloated DOM sharding or fake-LCP tricks.
 
-- **No license keys. No telemetry. No third-party libraries. Zero external requests.**
-- **Fail-open by design:** if any optimization errors, the original HTML is served — a broken rule can never white-screen your site.
-- **AI-ready:** REST API + WP-CLI + [`AGENTS.md`](AGENTS.md) so tools like Codex, ZCode, Claude Code or WorkBuddy can manage the plugin after being connected to WordPress.
+- **No license keys. No telemetry. Zero Composer/third-party libraries. Zero outbound external requests.**
+- **Fail-open by design:** every module runs inside an independent `try/catch` boundary and falls back to original HTML — a rule can never white-screen your site.
+- **Zero-config optimal defaults:** tuned for modern AI-built WordPress sites (GeneratePress, multi-section landing pages, inline `<style>`, TranslatePress multilingual incl. RTL, WooCommerce, Meta/Google Ads traffic).
+- **AI-ready:** 7 REST API endpoints (`X-EvolutionCache-Key` or Application Password) + WP-CLI + [`AGENTS.md`](AGENTS.md) so Codex, ZCode, Claude Code, WorkBuddy, or Cursor can operate the plugin autonomously.
 
-### Features
+### Features (v2.0)
 
 | Module | What it does |
 |---|---|
-| Page cache | Static serving pre-WP boot, SHA-256 keys, gzip sidecars, TTL + content-change invalidation, hourly GC, generation counter (race-free flush) |
-| CSS | Minify local stylesheets to content-hashed copies, defer non-critical CSS (preload+onload), `font-display:swap` injection, optional critical CSS |
-| JS | `defer` or **delay-until-interaction** modes with exclusion list; JSON-LD & `<noscript>` untouched |
-| Images | Native `loading="lazy"`, LCP `fetchpriority=high` + preload, **auto-compression of oversized images** (≥800px → 800w/q80 WebP copy) |
-| Cache warmer | Hourly sitemap crawl + manual trigger |
-| Admin | One-screen status board, toolbar "Clear cache" button, collapsed advanced settings (safe defaults locked) |
-| AI / API | REST endpoints (`/wp-json/evolutioncache/v1/…`) + WP-CLI (`wp evolutioncache …`) — see [AGENTS.md](AGENTS.md) |
+| Page cache & delivery | Single-file self-contained drop-in, pure-body `.meta.json` + `.html` + Gzip/Brotli (level 9, zero double-IO), ETag/304, combined `Vary`, HTTP `Link:` (Cloudflare 103 Early Hints), **SWR (`stale-while-revalidate`)** with strict `no-store` stale headers & HMAC same-origin background refresh |
+| Hostinger / LiteSpeed & CDN | Automatic `X-LiteSpeed-Cache-Control` / `X-LiteSpeed-Tag` / `X-LiteSpeed-Purge` synergy (zero external requests), `s-maxage` + `Age` + `stale-while-revalidate`, `trp_language` cookie `private` protection against CDN cross-language poisoning |
+| Precision purge & warmer | Zero-SQL SHA-256 `PurgeIndex` purges only edited post + multilingual variants + home/archives + `/page/N/` (never nukes site on WooCommerce orders); cursor-resumable async warmer with CDATA + `hreflang` sitemap discovery (up to 100 child sitemaps), skips already-fresh pages, dual-UA support |
+| Hit rate & multilingual | 2026 full marketing/ad param normalization (`srsltid`, `gad_source`, `gbraid`, `wbraid`, `ttclid`, `fbclid`, `utm_*`, etc.), TranslatePress 6-language anti-fragmentation (incl. RTL `/ar/`), empty WooCommerce cart stays cached, `Set-Cookie: PHPSESSID` blocked from public cache |
+| Safe HTML & CSS engine | `WP_HTML_Tag_Processor` + O(N) fallback shields `<script>`/`<style>`/`<noscript>`; lexical CSS minifier preserves `calc(100% + 20px)`, `.nav :hover`, comments with apostrophes, `@font-face` semicolons, and relative `url()`; keeps `<body>` `<style>` in-place (zero cascade inversion); auto Critical CSS (≤20KB) + Mode B REST push + low-priority `media="print"` defer |
+| JS delay engine | In-place `type="text/ec-delay"` (zero `<template>`/`<div>` wrappers), 12s default timeout (or `0` = interaction-only), ordered execution, `DOMContentLoaded`/`load` + first-click replay, excluded scripts downgrade to `defer` with paired `*-js-extra` protection |
+| Images, LCP & Embeds | Smart LCP skips header logos/flags, fixes WP `loading="lazy"`, injects Slot 1 `preload` (`imagesrcset`/`imagesizes`), fixes broken AI `sizes`, auto-injects paired `width`+`height` (raster + SVG `viewBox`), async multi-breakpoint AVIF/WebP queue (384/480/768/1024w, zero TTFB blocking), YouTube/Vimeo static Facade + deferred `autoplay` video |
+| Fonts, Sections & A11y | On-demand `preconnect` (`crossorigin`), script-aware font preload governance (strips mismatched `latin` preload on `/ar/`), Top-50 static Metric Override fallbacks, below-fold `<section>` `content-visibility: auto`, WCAG 2.5.3 decoded CJK/Arabic `aria-label` + `rel="noopener"` |
+| AI / API & Admin | 7 REST endpoints (`/wp-json/evolutioncache/v1/{status,flush,purge,warm,warmer,critical-css,settings}`) + WP-CLI + 4-tab Bento Admin UI (live warmer bar, precision URL purge, API key vault) + frontend/admin toolbar dropdown (incl. one-click current-page purge) |
 
 ### Installation
 
 1. Download `evolutioncache.zip` from [Releases](../../releases).
 2. WordPress admin → **Plugins → Add New → Upload Plugin** → activate.
-3. Done. Optimal settings are applied automatically; the toolbar gets a "Clear cache" button.
+3. Done. Optimal v2.0 defaults apply automatically; the admin toolbar gets a "清缓存" button on both frontend and wp-admin.
 
 ### AI takeover (Codex / ZCode / WorkBuddy / Claude Code …)
 
-Connect any agent that speaks HTTP or WP-CLI:
-
 ```bash
-# 1. Create an Application Password: WP Admin → Users → Profile → Application Passwords
-# 2. Talk to the REST API:
-curl -u "admin:YOUR_APP_PASSWORD" https://example.com/wp-json/evolutioncache/v1/status
+# Preferred: use the dedicated API key shown in WP Admin -> EvolutionCache
+curl -H "X-EvolutionCache-Key: YOUR_KEY" https://example.com/wp-json/evolutioncache/v1/status
+curl -H "X-EvolutionCache-Key: YOUR_KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"urls":["/leather-sofa-manufacturer/"]}' https://example.com/wp-json/evolutioncache/v1/purge
 
-# 3. Or use WP-CLI over SSH:
+# Or use WP-CLI over SSH:
 wp evolutioncache status
-wp evolutioncache flush
-wp evolutioncache warm --limit=100
+wp evolutioncache purge /leather-sofa-manufacturer/
+wp evolutioncache warm --limit=200 --budget=0
 ```
 
-Point your agent at [AGENTS.md](AGENTS.md) — it documents every command, endpoint and safety invariant.
-
-### Theme compatibility
-
-EvolutionCache is **theme-agnostic**: it filters the final HTML output and never modifies theme files. Verified in production with GeneratePress, XStore-style builders, WooCommerce, TranslatePress, WPML-style multilingual (cookie-aware cache keys), Rank Math, Wordfence, Object Cache Pro, Cloudflare. If a theme needs special handling, per-module switches and URL/script exclusion lists are built in — see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+Point your agent at [`AGENTS.md`](AGENTS.md) for all endpoints, CLI flags, architecture layout, and the 7 safety invariants.
 
 ### Documentation
 
 - [中文说明 README](README.zh-CN.md)
-- [AI integration guide](AGENTS.md) · [AI 集成指南](docs/AI-INTEGRATION.zh-CN.md)
-- [Theme compatibility](docs/COMPATIBILITY.md)
+- [AI takeover guide](AGENTS.md) · [AI 集成指南](docs/AI-INTEGRATION.zh-CN.md)
+- [Theme & Server Compatibility](docs/COMPATIBILITY.md)
 - [Security notes](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ### Requirements
 
-WordPress 5.8+, PHP 7.4+ (tested on PHP 8.4), any modern server (nginx/Apache/LiteSpeed).
+WordPress 5.8+, PHP 7.4+ (tested on PHP 7.4 / 8.2 / 8.4), Apache / Nginx / LiteSpeed (Hostinger).
 
 ---
 
 <a id="中文说明"></a>
 ## 中文说明
 
-EvolutionCache 把完整渲染的页面存为静态文件，在 WordPress 启动之前直接输出（`advanced-cache.php` 直出），并且只在缓存未命中时做**一次** HTML 优化：CSS 压缩+延迟、JS 延迟/交互后执行、原生图片懒加载、LCP 预加载、超大图片自动压缩。
+EvolutionCache v2.0 是专为**现代 AI 建站 WordPress**（GeneratePress、多 `<section>` 落地页、大段内联 `<style>`、TranslatePress 多语种含 RTL、WooCommerce、Meta/Google 广告落地页）打造的轻量级整页缓存与前端双 100 加速引擎。
 
-- **无许可证、无遥测、零第三方库、零外部请求。**
-- **fail-open 设计**：任何优化出错自动回退原样输出，绝不会白屏。
-- **AI 就绪**：REST API + WP-CLI + [AGENTS.md](AGENTS.md)，Codex、ZCode、Claude Code、WorkBuddy 等工具连接 WordPress 后即可接管管理。
+- **无许可证、无遥测、零第三方库、零外网请求（1A 铁律）。**
+- **100% 白帽真优化**：坚决不用假 LCP 透明 PNG 或破坏 `lcp-discovery` 的黑科技，以极低 CPU/Inode 开销冲击 Mobile & Desktop 双 98–100 分。
+- **fail-open 架构**：每个模块独立容错，出错自动回退原始 HTML，绝不白屏。
+- **AI 一等公民**：7 个 REST 端点（支持 `X-EvolutionCache-Key` 密钥头或应用密码）+ WP-CLI + [`AGENTS.md`](AGENTS.md)。
 
-### 功能一览
+### 核心能力一览（v2.0）
 
 | 模块 | 说明 |
 |---|---|
-| 整页缓存 | WP 加载前静态直出、SHA-256 键、Gzip 预压缩、内容更新自动失效、每小时 GC、代数防竞态 |
-| CSS | 本地样式压缩为内容哈希副本、非关键 CSS 延迟、`font-display:swap`、可选关键 CSS 内联 |
-| JS | defer / **交互后执行** 两种模式 + 排除名单；JSON-LD 与 noscript 永不触碰 |
-| 图片 | 原生懒加载、LCP 预加载、**超大图自动压缩**（≥800px → 800w/q80 WebP 副本） |
-| 缓存预热 | 每小时按 sitemap 预热 + 手动触发 |
-| 管理后台 | 一屏状态板、工具栏"清缓存"按钮、安全默认锁定、高级项折叠 |
-| AI / API | REST 端点（`/wp-json/evolutioncache/v1/…`）+ WP-CLI（`wp evolutioncache …`），见 [AGENTS.md](AGENTS.md) |
+| 极速交付与 SWR | 单文件自包含 `advanced-cache.php`、纯体分离 `.meta.json` + `.html`/`.gz`/`.br`（零双倍 IO）、ETag 304、合并 `Vary`、`Link:` 103 Early Hints、SWR 过期秒返旧页（严格 `no-store`）+ 同源 HMAC 后台静默重建 |
+| 服务器协同 | 自动识别 Hostinger / LiteSpeed 发 `X-LiteSpeed-Tag`/`X-LiteSpeed-Purge`（零外联）；Cloudflare `s-maxage` + `stale-while-revalidate`；Cookie 语言页自动降级 `private` 防 CDN 投毒 |
+| 精准失效与游标预热 | 零 SQL `PurgeIndex` 按 URL + 多语种变体 + `/page/N/` + 归档页精准清除（WooCommerce 下单不再清全站）；断点游标异步预热（支持 CDATA + `hreflang` 100 子 sitemap、跳已热页、限流并发、双 UA） |
+| 命中率与多语种 | 2026 全量广告/追踪参数归一化（`srsltid`/`gad_source`/`gbraid`/`ttclid`/`fbclid`/`utm_*` 等）；TranslatePress 6 语种前缀防碎片；空购物车可缓存；严格禁缓 `Set-Cookie: PHPSESSID` |
+| 安全 HTML 与 CSS | `WP_HTML_Tag_Processor` + O(N) 状态机彻底隔离 `<script>`；词法压缩保护 `calc(100% + 20px)`、`.nav :hover`、含撇号注释、`@font-face` 分号与相对 `url()`；`<body>` `<style>` 原位压缩保序不反转层叠；自动 Critical CSS（≤20KB）+ Mode B REST 推送 + `media="print"` 低优异步 |
+| JS 懒执行引擎 | 原位 `type="text/ec-delay"`（零 `<template>`/`<div>`）、默认 12000ms 超时（`0`=纯交互）、按序串行加载 + `DOMContentLoaded`/`load`/首次点击重放、排除外链自动降级 `defer` 并配对保护 `*-js-extra` |
+| 图片 / LCP / 嵌入 | 智能 LCP 跳 Logo/国旗、纠正 WP 误加 `loading="lazy"`、Slot 1 `imagesrcset` 预加载、纠偏错写 `sizes`、本地位图与 SVG `viewBox` 自动补宽高锁死 CLS=0、后台异步多断点 AVIF/WebP（零阻塞 TTFB）、YouTube/Vimeo Facade + 视频延迟挂载 |
+| 字体 / Section / A11y | 按需 `preconnect`（带 `crossorigin`）、按 `<html lang>` 剥离跨语种冗余字体 preload、Top-50 静态 Metric Override Fallback、首屏外 `<section>` `content-visibility: auto`、WCAG 2.5.3 解码中/阿文 `aria-label` |
 
-### 安装
+### 安装与 AI 接管
 
-1. 从 [Releases](../../releases) 下载 `evolutioncache.zip`。
-2. 后台 **插件 → 安装插件 → 上传** → 激活。
-3. 完成。最佳配置自动生效，工具栏出现"清缓存"按钮。
-
-### AI 接管（Codex / ZCode / WorkBuddy / Claude Code…）
+1. 从 [Releases](../../releases) 下载 `evolutioncache.zip`，后台 **插件 → 安装插件 → 上传** 并激活。
+2. 在后台 **EvolutionCache** 页面复制 API 密钥交给你的 AI 工具：
 
 ```bash
-# 1. 创建应用密码：后台 → 用户 → 个人资料 → 应用密码
-# 2. 调 REST API：
-curl -u "admin:应用密码" https://你的域名/wp-json/evolutioncache/v1/status
-
-# 3. 或 SSH 下使用 WP-CLI：
-wp evolutioncache status
-wp evolutioncache flush
-wp evolutioncache warm --limit=100
+curl -H "X-EvolutionCache-Key: 你的密钥" https://你的域名/wp-json/evolutioncache/v1/status
+curl -H "X-EvolutionCache-Key: 你的密钥" -X POST -H "Content-Type: application/json" \
+     -d '{"urls":["/leather-sofa-manufacturer/"]}' https://你的域名/wp-json/evolutioncache/v1/purge
 ```
 
-把 [AGENTS.md](AGENTS.md) 交给你的 AI 工具——里面写清了全部命令、端点和安全约束。
-
-### 主题兼容
-
-EvolutionCache **与主题无关**：只过滤最终 HTML 输出，从不修改主题文件。生产环境已验证 GeneratePress、XStore 类构建、WooCommerce、TranslatePress、Rank Math、Wordfence、Object Cache Pro、Cloudflare。特殊主题可用模块开关 + 排除名单处理，详见 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)。
-
-### 环境要求
-
-WordPress 5.8+，PHP 7.4+（已在 PHP 8.4 实测），任意主流服务器（nginx/Apache/LiteSpeed）。
-
----
+详见 [中文完整说明](README.zh-CN.md) 与 [AGENTS.md](AGENTS.md)。
 
 ## License / 许可证
 

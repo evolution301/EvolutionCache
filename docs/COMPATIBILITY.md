@@ -1,4 +1,4 @@
-# Theme & Environment Compatibility / 主题与环境兼容性
+# Theme & Server Compatibility / 主题与服务器兼容性
 
 English | [中文](#中文)
 
@@ -6,71 +6,51 @@ English | [中文](#中文)
 
 ## English
 
-EvolutionCache is **theme-agnostic by design**. It never reads or writes theme
-files; it filters the final HTML output once per cache miss and serves static
-pages on hits. Any theme that renders through standard WordPress templates
-(`wp_head` / `wp_footer` / the_content loop) is compatible.
+EvolutionCache v2.0 is **theme-agnostic by design**. It hooks `plugins_loaded` at priority
+`-999999` (outermost PHP output buffer so translation & path-rewriting plugins finish first),
+never modifies theme files, and runs every module fail-open.
 
-### Verified in production / 生产实测
+### Verified stacks / 生产与实验室实测环境
 
-| Stack | Status |
-|---|---|
-| GeneratePress + TranslatePress (multilingual, EN/FR/ES/RU) | ✅ Verified |
-| XStore-style builder theme (custom header/footer builders) | ✅ Verified |
-| WooCommerce / CF7 + Cloudflare Turnstile / Rank Math (+PRO) | ✅ Verified |
-| Imagify, Wordfence, Object Cache Pro (Redis), Jetpack | ✅ Verified |
-| Cloudflare edge cache (respects `Cache-Control` + `Vary` emitted by the plugin) | ✅ Verified |
+| Stack | v2.0 Integration | Status |
+|---|---|---|
+| GeneratePress + AI-built multi-section landing pages (large inline `<style>` in `<head>`/`<body>`) | In-place `<style>` minify/dedupe (zero cascade inversion), ≤20KB Critical CSS, below-fold `<section>` `content-visibility: auto` | ✅ Verified |
+| TranslatePress (6 languages incl. RTL `/ar/`) | Explicit prefix anti-fragmentation, hyphenated cookie support, RTL cascade guard, mismatched-script font preload stripping, `hreflang` sitemap warming | ✅ Verified |
+| Hostinger / LiteSpeed / OpenLiteSpeed | Automatic `X-LiteSpeed-Cache-Control` / `X-LiteSpeed-Tag` / `X-LiteSpeed-Vary` / `X-LiteSpeed-Purge` (plus `.ls-purge-pending` for CLI/Cron) — zero outbound requests | ✅ Verified |
+| Cloudflare Edge Cache & Early Hints | Remaining `s-maxage` + `Age` + `stale-while-revalidate=86400`, HTTP `Link:` headers for 103 Early Hints, strict `CDN-Cache-Control: no-store` on STALE, `private` on cookie-keyed language views | ✅ Verified |
+| WooCommerce | Empty cart (`woocommerce_items_in_cart=0`) & bare session stay cached; targeted product/stock purge (orders no longer nuke entire site); `Set-Cookie: woocommerce_cart_hash` never cached | ✅ Verified |
+| WP Hide / Custom `WP_CONTENT_DIR` | Dynamic URI mapping + `custom_path_aliases` (e.g. `/assets/ => /wp-content/`) + `evolutioncache_url_to_path` filter | ✅ Verified |
+| Rank Math / Yoast / CF7 / Turnstile / Meta Pixel / GA4 / Clarity | Full 2026 ad param stripping (`srsltid`, `gad_source`, `gbraid`, `ttclid`, `fbclid`, etc.), interaction-driven JS delay with form `focusin` + 300px viewport early wake-up | ✅ Verified |
 
-### Built-in compatibility tooling / 内置兼容工具
+### Built-in compatibility controls
 
-- Per-module switches (page cache, CSS, JS, images) — turn off only the misbehaving part.
-- URL exclusions: prefix (`/checkout`) or regex (`#/product/.*#`).
-- JS delay exclusion list by src fragment (cookie banners, captchas, forms, analytics
-  are pre-configured; `wp-includes` core scripts are excluded by default).
-- CSS exclusion list to keep a stylesheet render-blocking when deferring breaks a page.
-- Mobile separate cache is OFF by default — responsive themes share one cached view.
-- Multilingual: TranslatePress language cookie values are validated and folded into the
-  cache key, so `/`, `/fr/`, `?lang=de` and cookie-switched languages never cross.
-
-### Known limitations / 已知边界
-
-- Server-level page caches (Varnish/Cloudflare APO rules) should respect the
-  `Cache-Control` headers EvolutionCache emits; no special config is required for
-  standard CDN caching.
-- Themes that build entire sections client-side (JS-rendered grids) obviously can't
-  be optimized server-side; their links are only reachable after JS runs.
-- Bitnami-style One-Click stacks that pre-install another page cache plugin will
-  show a drop-in conflict notice — deactivate the other plugin first; EvolutionCache
-  deliberately refuses to overwrite a foreign `advanced-cache.php` (except the inert
-  stub Seraphinite Accelerator leaves on deactivation).
+- **Decoupled switches**: turning off `page_cache` leaves CSS/JS/Image/Font/Section/A11y optimizations active; all 46 settings can be toggled independently.
+- **Explicit keep attributes**: add `data-ec-keep` or `data-feathercache-keep` to any `<script>`, `<img>`, or `<section>` to opt it out; add `data-ec-blocking` on an excluded script to keep it synchronous instead of `defer`.
+- **Exclusions**: URL prefix (`/checkout`) or regex (`#/product/.*#`), JS/CSS substring exclusions, extra bypass cookie prefixes (`cookie_exclude`), custom path aliases (`custom_path_aliases`).
+- **Responsive single-cache default (`mobile_cache=0`)**: responsive `srcset`/`sizes` + `imagesrcset` preload achieves Mobile & Desktop dual 100 on one copy (saving 50% disk/warmer cost). When `mobile_cache=1` is enabled for non-responsive mobile templates, `Vary: Accept-Encoding, User-Agent, Sec-CH-UA-Mobile` is emitted in one combined header and the Warmer warms both Desktop and Mobile UAs.
+- **Drop-in safety**: automatically takes over Seraphinite Accelerator's inert deactivation stub while refusing to overwrite any active third-party `advanced-cache.php`.
 
 ---
 
 ## 中文
 
-EvolutionCache **与主题无关**：从不读写主题文件，只在缓存未命中时对最终 HTML 做一次过滤，命中时直接输出静态页。任何通过标准 WordPress 模板渲染（`wp_head` / `wp_footer` / 主循环）的主题都兼容。
+EvolutionCache v2.0 采用**与主题无关的 fail-open 设计**：在 `plugins_loaded` 优先级 `-999999` 挂载最外层缓冲（确保位于 TranslatePress 译文与 WP Hide 路径改写之后），绝不改写主题文件。
 
-### 生产实测
+### 生产与实验室验证矩阵
 
-| 环境 | 状态 |
-|---|---|
-| GeneratePress + TranslatePress 多语言（英/法/西/俄） | ✅ 已验证 |
-| XStore 类可视化构建主题 | ✅ 已验证 |
-| WooCommerce / CF7 + Cloudflare Turnstile / Rank Math（+PRO） | ✅ 已验证 |
-| Imagify、Wordfence、Object Cache Pro（Redis）、Jetpack | ✅ 已验证 |
-| Cloudflare 边缘缓存（尊重插件输出的 `Cache-Control` + `Vary`） | ✅ 已验证 |
+| 技术栈 | v2.0 深度适配机制 | 状态 |
+|---|---|---|
+| GeneratePress + AI 建站多 `<section>` 落地页（大段内联 `<style>`） | `<body>` 内联样式原位压缩去重（绝不反转层叠）、≤20KB 关键 CSS、首屏外 `<section>` `content-visibility: auto` | ✅ 已验证 |
+| TranslatePress 多语种（6 语种含阿拉伯语 RTL `/ar/`） | URL 语种前缀防 N×N 碎片、连字符 locale 兼容、RTL 层叠护栏、自动剥离 `/ar/` 上的 `latin` 字体 preload、`hreflang` 全语种预热 | ✅ 已验证 |
+| Hostinger / LiteSpeed / OpenLiteSpeed | 自动发 `X-LiteSpeed-Tag`/`X-LiteSpeed-Purge` 响应头实现零外联服务器级缓存同步，CLI/Cron 经 `.ls-purge-pending` 补发 | ✅ 已验证 |
+| Cloudflare 边缘缓存与 103 Early Hints | 输出剩余 `s-maxage` + `Age` + `stale-while-revalidate=86400`、`Link:` 预加载头；STALE 严格 `CDN-Cache-Control: no-store`、语言 Cookie 视图降级 `private` | ✅ 已验证 |
+| WooCommerce | 空购物车（`woocommerce_items_in_cart=0`）与裸会话保持缓存；精准商品/库存失效（下单不再清全站）；禁缓 `Set-Cookie: woocommerce_cart_hash` | ✅ 已验证 |
+| WP Hide / 自定义 `WP_CONTENT_DIR` | 动态 URI 映射 + `custom_path_aliases`（如 `/assets/ => /wp-content/`）+ `evolutioncache_url_to_path` filter | ✅ 已验证 |
+| Rank Math / Yoast / CF7 / Turnstile / Meta Pixel / GA4 | 2026 全量 38 项营销参数归一化、表单 `focusin` + 300px 视口提前唤醒验证码、排除脚本自动降级 `defer` 并配对保留 `*-js-extra` | ✅ 已验证 |
 
-### 内置兼容工具
+### 兼容兜底工具
 
-- 模块独立开关（页面缓存/CSS/JS/图片），出问题只关出问题的那一个
-- URL 排除：前缀或正则
-- JS 延迟排除名单（cookie 横幅、验证码、表单、统计已预配置；WP 核心脚本默认排除）
-- CSS 排除名单：延迟加载破坏页面时保持阻塞加载
-- 移动端单独缓存默认关闭——响应式主题共享一份缓存
-- 多语言：TranslatePress 语言 cookie 值严格校验后并入缓存键，语言之间永不串页
-
-### 已知边界
-
-- 服务器级页缓存（Varnish / Cloudflare APO 规则）会尊重插件输出的缓存头，无需特殊配置
-- 纯客户端渲染的主题区块无法在服务端优化（其链接需 JS 运行后才存在）
-- 预装其他页缓存插件的镜像环境会出现 drop-in 冲突提示——请先停用对方；EvolutionCache 出于安全考虑拒绝覆盖外来的 `advanced-cache.php`（Seraphinite 停用后的惰性占位除外，会自动接管）
+- **模块完全解耦**：关闭 `page_cache` 不影响前端 CSS/JS/图片/字体/Section/A11y 优化；46 项开关均可独立生效。
+- **显式保护标记**：给任意 `<script>`、`<img>` 或 `<section>` 加 `data-ec-keep`（兼容 `data-feathercache-keep`）即可豁免改写；给排除脚本加 `data-ec-blocking` 可保留同步阻塞。
+- **单缓存响应式优先**：默认 `mobile_cache=0` 靠响应式 `srcset/sizes` + `imagesrcset` 冲击双 100（省 50% 磁盘与预热）；开启 `mobile_cache=1` 时自动发合并 `Vary` 头并开启双 UA 预热。
+- **Drop-in 冲突保护**：自动接管 Seraphinite 停用后的惰性占位文件，绝不覆盖正在运行的其他缓存插件。

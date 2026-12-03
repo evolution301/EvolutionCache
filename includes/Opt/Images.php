@@ -1,246 +1,747 @@
 <?php
 /**
- * Image optimization using native browser features only:
- *  - loading="lazy" + decoding="async" on below-the-fold images
- *  - fetchpriority="high" on the LCP candidate + <link rel=preload>
- * Tracking pixels, noscript fallbacks and opt-out images are untouched.
+ * Smart white-hat LCP, responsive multi-breakpoint image, and CLS dimension engine.
+ *
+ * Fixes all v1.3.3 structural defects:
+ *  - Zero static mutable state across calls; zero Pass 3->4 byte-offset drift
+ *    (LCP preload is emitted AFTER final src/srcset/sizes mutations, into
+ *    HeadInjector Slot 1 — eliminating LCP double downloads permanently).
+ *  - Uses SafeScanner so <script> string templates, <noscript>, <template>, and
+ *    HTML comments are never touched; XHTML self-closing <img /> tags are never
+ *    corrupted.
+ *  - Smart LCP scoring skips <header>/<nav>/<footer>, logos, TranslatePress flags,
+ *    and small icons; detects <img>, <picture>, <video poster>, and Hero CSS
+ *    background-image; strips mistaken WP loading="lazy" from the Hero LCP image
+ *    and emits fetchpriority="high" loading="eager" decoding="sync" + responsive
+ *    imagesrcset/imagesizes preload.
+ *  - Auto-corrects AI-hallucinated mobile sizes (e.g. (max-width:768px) 1400px -> 100vw).
+ *  - Injects paired width+height for all local raster & SVG images (plus 18x12
+ *    fallback for .trp-flag-image behind WP Hide) to lock CLS=0.
+ *  - Uses O(1) ImageQueue::lookupVariants() + async background multi-breakpoint
+ *    (384/480/768/1024w) AVIF/WebP generation (never blocks cold TTFB).
  *
  * @package FeatherCache
  */
 
 namespace FeatherCache\Opt;
 
+use FeatherCache\CacheStore;
+use FeatherCache\Html\HeadInjector;
+use FeatherCache\Html\HtmlContext;
+use FeatherCache\Html\SafeScanner;
+
 defined( 'ABSPATH' ) || exit;
+
+if ( ! class_exists( '\\FeatherCache\\Html\\SafeScanner' ) ) {
+	require_once dirname( __DIR__ ) . '/Html/SafeScanner.php';
+}
+if ( ! class_exists( '\\FeatherCache\\Html\\HtmlContext' ) ) {
+	require_once dirname( __DIR__ ) . '/Html/HtmlContext.php';
+}
+if ( ! class_exists( '\\FeatherCache\\Html\\HeadInjector' ) ) {
+	require_once dirname( __DIR__ ) . '/Html/HeadInjector.php';
+}
+if ( ! class_exists( '\\FeatherCache\\Opt\\ImageQueue' ) ) {
+	require_once __DIR__ . '/ImageQueue.php';
+}
 
 final class Images {
 
-	public static function process( string $html, array $sett ): string {
-		$lcpUrl   = null;
-		$lcpFound = false;
+	/** Non-LCP class/URL hints (logos, language flags, UI icons, tracking pixels). */
+	const NON_LCP_PATTERN = '/(?:site-logo|custom-logo|header-logo|navbar-brand|trp-flag|wp-smiley|emoji|avatar|gravatar|favicon|badge|icon-|social-icon|pixel\.gif)/i';
 
-		// Pass 1: find the LCP candidate (first real content image, no srcset
-		// duplication risk, not a tracking pixel). Loop past ineligible imgs.
-		$offset = 0;
-		$bodyPos = stripos( $html, '<body' );
-		if ( false !== $bodyPos ) {
-			$offset = $bodyPos;
-		}
-
-		if ( preg_match_all( '#<img\b[^>]*>#is', $html, $mAll, PREG_OFFSET_CAPTURE, $offset ) ) {
-			foreach ( $mAll[0] as $hit ) {
-				$tag   = $hit[0];
-				$tagPos = $hit[1];
-
-				$src   = self::attr( $tag, 'src' );
-				$width = self::attr( $tag, 'width' );
-
-				$isTrackable = false;
-				if ( null !== $width && '' !== $width && (int) $width <= 2 ) {
-					$isTrackable = true;
-				}
-				if ( null !== $src && 0 === strpos( strtolower( $src ), 'data:' ) ) {
-					$isTrackable = true;
-				}
-				if ( preg_match( '#(style=["\'][^"\']*display\s*:\s*none)#i', $tag ) ) {
-					$isTrackable = true;
-				}
-				if ( preg_match( '#\bloading\s*=\s*["\']?lazy#i', $tag ) ) {
-					$isTrackable = true; // Already lazy — never the LCP.
-				}
-
-				if ( ! $isTrackable && null !== $src ) {
-					$lcpUrl    = $src;
-					$lcpFound  = true;
-					self::$lcpTagPos    = $tagPos;
-					self::$lcpHasSrcset = false !== stripos( $tag, 'srcset=' );
-					break;
-				}
-			}
-		}
-
-		// Pass 2: rewrite all <img> tags.
-		$out = '';
-		$last = 0;
-
-		preg_match_all( '#<img\b[^>]*>#is', $html, $matches, PREG_OFFSET_CAPTURE );
-		if ( is_array( $matches[0] ) ) {
-			foreach ( $matches[0] as $hit ) {
-				$tag  = $hit[0];
-				$pos  = $hit[1];
-
-				$out .= substr( $html, $last, $pos - $last );
-
-				if ( $lcpFound && $pos === self::$lcpTagPos ) {
-					$out .= self::lcpTag( $tag, $lcpUrl, $sett );
-				} else {
-					$out .= self::lazyTag( $tag, $sett );
-				}
-
-				$last = $pos + strlen( $tag );
-			}
-		}
-		$out .= substr( $html, $last );
-		$html = $out;
-
-		// Pass 3: LCP preload hint in <head> (only when srcset-less, so the
-		// preloaded URL is exactly what the browser fetches — no double download).
-		if ( $lcpFound && ! empty( $sett['img_lcp_preload'] ) && null !== $lcpUrl
-			&& empty( self::$lcpHasSrcset )
-			&& false === stripos( $html, 'rel="preload" as="image"' ) ) {
-			$preload = '<link rel="preload" as="image" href="' . esc_url( $lcpUrl ) . '" fetchpriority="high">';
-			$pos = stripos( $html, '</head>' );
-			if ( false !== $pos ) {
-				// substr_replace: a preg replacement would eat "$1"-style URLs.
-				$html = substr_replace( $html, $preload, $pos, 0 );
-			}
-		}
-
-		// Pass 4: oversized local images get a compressed 800px-wide webp copy
-		// (upload pipelines often ship 853px+ files for ~700px display slots).
-		if ( ! empty( $sett['img_resize'] ) ) {
-			$html = self::resizeOversized( $html );
-		}
-
-		return is_string( $html ) ? $html : '';
-	}
+	/** Explicit lazy opt-out markers on <img> tags. */
+	const LAZY_OPTOUT_PATTERN = '/(?:skip-lazy|no-lazy|data-lzl|lazyload|data-noptim|data-ec-keep|data-feathercache-keep)/i';
 
 	/**
-	 * Rewrite <img src> to an 800px-wide q80 webp copy for local uploads
-	 * images that are at least 800px wide and have no srcset of their own.
-	 * The resized copy is generated once and reused for every later page.
+	 * Main pipeline entry point.
+	 * Backwards-compatible with 2-argument calls Images::process( $html, $sett ).
 	 */
-	private static function resizeOversized( string $html ): string {
-		$out  = '';
-		$last = 0;
-		if ( ! preg_match_all( '#<img\b[^>]*>#is', $html, $matches, PREG_OFFSET_CAPTURE ) ) {
+	public static function process( string $html, array $sett, ?HtmlContext $ctx = null, ?HeadInjector $head = null ): string {
+		$standalone = ( null === $ctx || null === $head );
+		if ( null === $ctx ) {
+			$ctx = HtmlContext::analyze( $html );
+		}
+		if ( null === $head ) {
+			$head = new HeadInjector( $ctx );
+		}
+
+		$imgLazy       = ! empty( $sett['img_lazy'] );
+		$imgLcp        = isset( $sett['img_lcp'] ) ? ! empty( $sett['img_lcp'] ) : ! empty( $sett['img_lcp_preload'] );
+		$imgDimensions = isset( $sett['img_dimensions'] ) ? ! empty( $sett['img_dimensions'] ) : true;
+		$imgSizesFix   = isset( $sett['img_sizes_fix'] ) ? ! empty( $sett['img_sizes_fix'] ) : true;
+		$imgAvifWebp   = isset( $sett['img_avif_webp'] ) ? ! empty( $sett['img_avif_webp'] ) : true;
+		$imgResize     = isset( $sett['img_resize'] ) ? ! empty( $sett['img_resize'] ) : true;
+		$eagerCount    = isset( $sett['img_eager_count'] ) ? max( 0, (int) $sett['img_eager_count'] ) : 2;
+
+		$bodySpan = SafeScanner::findElementSpan( $html, 'body' );
+		if ( null === $bodySpan ) {
 			return $html;
 		}
-		foreach ( $matches[0] as $hit ) {
-			$tag = $hit[0];
-			$pos = $hit[1];
-			$out .= substr( $html, $last, $pos - $last );
-			if ( $pos === self::$lcpTagPos ) {
-				// Never touch the LCP image — its preload URL must stay in sync.
-				$out .= $tag;
-				$last = $pos + strlen( $tag );
-				continue;
-			}
-			$out .= self::resizedTag( $tag );
-			$last = $pos + strlen( $tag );
-		}
-		$out .= substr( $html, $last );
-		return $out;
-	}
 
-	private static function resizedTag( string $tag ): string {
-		if ( false !== stripos( $tag, 'srcset=' ) || false !== stripos( $tag, 'data-fc-resized' ) ) {
-			return $tag;
+		$bodyStart = $bodySpan[1];
+		$bodyEnd   = $bodySpan[2];
+		$bodyInner = substr( $html, $bodyStart, $bodyEnd - $bodyStart );
+
+		// Shield raw-text blocks (<script>, <style>, <noscript>, <template>, <textarea>, <pre>, <svg>, comments).
+		list( $work, $vault ) = SafeScanner::shieldRawBlocks( $bodyInner, SafeScanner::DEFAULT_SHIELD_TAGS, true );
+
+		// Pass 1: Walk shielded <body> once to inventory all <img>, <picture>, <video poster>, and Hero CSS bg-images.
+		$scan = self::inventoryBody( $work );
+
+		// Pass 2: Pick white-hat LCP winner (img/picture > video poster > Hero CSS background-image).
+		$lcpChoice = $imgLcp ? self::selectLcpCandidate( $scan, $imgDimensions ) : null;
+		if ( null !== $lcpChoice && null !== $lcpChoice['section'] ) {
+			$ctx->lcpSectionIndex = $lcpChoice['section'];
 		}
-		$src = self::attr( $tag, 'src' );
-		if ( null === $src || '' === $src || 0 === stripos( $src, 'data:' ) ) {
-			return $tag;
+
+		$lcpImgIdx = ( null !== $lcpChoice && 'img' === $lcpChoice['kind'] ) ? $lcpChoice['img_index'] : -1;
+
+		// Pass 3: Transform every <img> in reverse-safe single pass (or linear copy), recording final LCP preload spec.
+		$lcpPreloadSpec = null;
+		$eagerAssigned  = 0;
+		$out            = '';
+		$copy           = 0;
+		$workLen        = strlen( $work );
+
+		foreach ( $scan['imgs'] as $idx => $info ) {
+			$parsed  = $info['parsed'];
+			$isLcp   = ( $idx === $lcpImgIdx );
+			$inHead  = $info['in_header'];
+			$inPic   = ( $info['picture_index'] >= 0 );
+			$src     = trim( (string) ( $parsed['attrs']['src']['value'] ?? '' ) );
+			$isData  = ( 0 === stripos( $src, 'data:' ) );
+			$isTrack = self::isTrackingOrHidden( $parsed, $src );
+
+			// 3a. Resolve local file & dimensions once.
+			$localPath = ( '' !== $src && ! $isData ) ? CacheStore::urlToPath( $src ) : null;
+			$dims      = ( null !== $localPath ) ? ImageQueue::getDimensions( $localPath ) : null;
+
+			// 3b. Inject missing width / height pairs (CLS=0 lockdown).
+			if ( $imgDimensions && ! $isTrack ) {
+				$curW = isset( $parsed['attrs']['width']['value'] ) ? (int) $parsed['attrs']['width']['value'] : 0;
+				$curH = isset( $parsed['attrs']['height']['value'] ) ? (int) $parsed['attrs']['height']['value'] : 0;
+
+				if ( $curW <= 0 || $curH <= 0 ) {
+					$useDims = $dims;
+					// Fallback for TranslatePress flags hidden behind custom plugin URL paths (Red-Team P1 #7).
+					if ( null === $useDims && self::isTrpFlag( $parsed, $src ) ) {
+						$useDims = array( 'w' => 18, 'h' => 12 );
+					}
+					if ( null !== $useDims && $useDims['w'] > 0 && $useDims['h'] > 0 ) {
+						if ( $curW > 0 && $curH <= 0 ) {
+							$curH = max( 1, (int) round( $curW * ( $useDims['h'] / $useDims['w'] ) ) );
+						} elseif ( $curH > 0 && $curW <= 0 ) {
+							$curW = max( 1, (int) round( $curH * ( $useDims['w'] / $useDims['h'] ) ) );
+						} else {
+							$curW = $useDims['w'];
+							$curH = $useDims['h'];
+						}
+						$parsed['attrs']['width']  = array( 'name' => 'width', 'value' => (string) $curW );
+						$parsed['attrs']['height'] = array( 'name' => 'height', 'value' => (string) $curH );
+					}
+				}
+			}
+
+			// 3c. Fix AI-hallucinated sizes attribute (e.g. `(max-width:768px) 1400px` -> `(max-width:768px) 100vw`).
+			if ( $imgSizesFix && isset( $parsed['attrs']['sizes']['value'] ) ) {
+				$fixedSizes = self::fixSizesAttr( (string) $parsed['attrs']['sizes']['value'] );
+				if ( $fixedSizes !== $parsed['attrs']['sizes']['value'] ) {
+					$parsed['attrs']['sizes']['value'] = $fixedSizes;
+				}
+			}
+
+			// 3d. Async multi-breakpoint AVIF/WebP lookup (O(1) file_exists, NEVER blocks TTFB).
+			$pictureWrapAvif = '';
+			$pictureWrapWebp = '';
+			if ( $imgAvifWebp && null !== $localPath && null !== $dims && ! $isTrack && ! $isData ) {
+				$ext = strtolower( (string) pathinfo( $localPath, PATHINFO_EXTENSION ) );
+				if ( in_array( $ext, array( 'jpg', 'jpeg', 'png', 'webp' ), true ) ) {
+					$variants = ImageQueue::lookupVariants( $src, $localPath, $dims['w'], $imgResize );
+					if ( $variants['missing'] ) {
+						ImageQueue::enqueue( $src, $localPath, $ctx->requestUrl, $imgResize );
+					}
+
+					$effectiveSizes = isset( $parsed['attrs']['sizes']['value'] ) && '' !== trim( (string) $parsed['attrs']['sizes']['value'] )
+						? (string) $parsed['attrs']['sizes']['value']
+						: '(max-width: 768px) 100vw, ' . min( $dims['w'], 1200 ) . 'px';
+
+					// Wrap in <picture style="display:contents"> whenever AVIF OR WebP variants exist
+					// so WebP-only servers serve WebP even when WP core already populated <img srcset>.
+					if ( ! $inPic && ( ! empty( $variants['avif'] ) || ! empty( $variants['webp'] ) ) ) {
+						if ( ! empty( $variants['avif'] ) ) {
+							$pictureWrapAvif = self::formatSrcset( $variants['avif'] );
+						}
+						if ( ! empty( $variants['webp'] ) ) {
+							$pictureWrapWebp = self::formatSrcset( $variants['webp'] );
+						}
+						if ( ! isset( $parsed['attrs']['sizes'] ) || '' === trim( (string) ( $parsed['attrs']['sizes']['value'] ?? '' ) ) ) {
+							$parsed['attrs']['sizes'] = array( 'name' => 'sizes', 'value' => $effectiveSizes );
+						}
+					}
+				}
+			}
+
+			// Add safe default sizes if srcset exists without sizes.
+			if ( $imgSizesFix && isset( $parsed['attrs']['srcset']['value'] ) && '' !== trim( (string) $parsed['attrs']['srcset']['value'] )
+				&& ( ! isset( $parsed['attrs']['sizes']['value'] ) || '' === trim( (string) $parsed['attrs']['sizes']['value'] ) )
+			) {
+				$maxW = ( null !== $dims && $dims['w'] > 0 ) ? min( $dims['w'], 1200 ) : 1200;
+				$parsed['attrs']['sizes'] = array( 'name' => 'sizes', 'value' => '(max-width: 768px) 100vw, ' . $maxW . 'px' );
+			}
+
+			// 3e. Apply LCP / Eager / Lazy loading attributes cleanly.
+			if ( $isLcp ) {
+				// Always strip mistaken WP loading="lazy" on the Hero LCP image!
+				$parsed['attrs']['loading']       = array( 'name' => 'loading', 'value' => 'eager' );
+				$parsed['attrs']['fetchpriority'] = array( 'name' => 'fetchpriority', 'value' => 'high' );
+				$parsed['attrs']['decoding']      = array( 'name' => 'decoding', 'value' => 'sync' );
+				$eagerAssigned++;
+
+				// Capture finalized preload spec AFTER all URL/srcset/sizes mutations!
+				$lcpPreloadSpec = self::buildPreloadSpec(
+					$parsed,
+					$pictureWrapAvif,
+					$pictureWrapWebp,
+					$inPic ? ( $scan['pictures'][ $info['picture_index'] ] ?? array() ) : array()
+				);
+			} else {
+				if ( $inHead ) {
+					// Header/nav logos & flags stay eager without consuming main-content $eagerAssigned slots.
+				} elseif ( ! $isTrack && ! $info['in_footer'] && $eagerAssigned < $eagerCount && ! self::isSmallIcon( $parsed, $dims, $src ) ) {
+					$eagerAssigned++;
+					// Keep eager (do NOT add loading="lazy").
+				} elseif ( $imgLazy && ! $isTrack && '' !== $src && ! $isData ) {
+					$hasLoading = isset( $parsed['attrs']['loading'] );
+					$rawTag     = substr( $work, $info['start'], $info['end'] - $info['start'] );
+					if ( ! $hasLoading && ! preg_match( self::LAZY_OPTOUT_PATTERN, $rawTag ) ) {
+						$parsed['attrs']['loading']  = array( 'name' => 'loading', 'value' => 'lazy' );
+						$parsed['attrs']['decoding'] = array( 'name' => 'decoding', 'value' => 'async' );
+					}
+				}
+			}
+
+			// Emit rebuilt tag (with layout-transparent <picture style="display:contents"> AVIF/WebP wrapper).
+			$newTag = SafeScanner::buildOpenTag( $parsed );
+			if ( '' !== $pictureWrapAvif || '' !== $pictureWrapWebp ) {
+				$szAttr = htmlspecialchars( (string) ( $parsed['attrs']['sizes']['value'] ?? '100vw' ), ENT_QUOTES, 'UTF-8', true );
+				$pic    = '<picture style="display:contents">';
+				if ( '' !== $pictureWrapAvif ) {
+					$pic .= '<source type="image/avif" srcset="' . htmlspecialchars( $pictureWrapAvif, ENT_QUOTES, 'UTF-8', true ) . '" sizes="' . $szAttr . '">';
+				}
+				if ( '' !== $pictureWrapWebp ) {
+					$pic .= '<source type="image/webp" srcset="' . htmlspecialchars( $pictureWrapWebp, ENT_QUOTES, 'UTF-8', true ) . '" sizes="' . $szAttr . '">';
+				}
+				$newTag = $pic . $newTag . '</picture>';
+			}
+
+			$out .= substr( $work, $copy, $info['start'] - $copy ) . $newTag;
+			$copy = $info['end'];
 		}
-		$r = self::resizedVariant( $src );
-		if ( null === $r ) {
-			return $tag;
+
+		if ( $copy < $workLen ) {
+			$out .= substr( $work, $copy );
 		}
-		$new = str_replace( $src, $r['url'], $tag );
-		if ( preg_match( '#\swidth=["\']#i', $new ) !== 1 ) {
-			$new = rtrim( rtrim( $new, '>' ) ) . ' width="' . (int) $r['w'] . '">';
+
+		// Also fix AI-hallucinated sizes on existing <picture><source> tags!
+		if ( $imgSizesFix && false !== stripos( $out, '<source' ) ) {
+			$out = SafeScanner::replaceOpenTags(
+				$out,
+				array( 'source' ),
+				function ( string $openTag ) {
+					$sp = SafeScanner::parseOpenTag( $openTag );
+					if ( isset( $sp['attrs']['sizes']['value'] ) ) {
+						$fixed = self::fixSizesAttr( (string) $sp['attrs']['sizes']['value'] );
+						if ( $fixed !== $sp['attrs']['sizes']['value'] ) {
+							$sp['attrs']['sizes']['value'] = $fixed;
+							return SafeScanner::buildOpenTag( $sp );
+						}
+					}
+					return $openTag;
+				},
+				array()
+			);
 		}
-		return rtrim( rtrim( $new, '>' ) ) . ' data-fc-resized="1">';
+
+		// Also rewrite <video poster="..."> local images to an optimized WebP variant
+		// (e.g. 768w.webp ~25-30KB instead of downloading a 494KB raw JPG poster!).
+		$rewrittenPosterUrl = null;
+		if ( $imgAvifWebp && false !== stripos( $out, '<video' ) ) {
+			$out = SafeScanner::replaceOpenTags(
+				$out,
+				array( 'video' ),
+				function ( string $openTag ) use ( $ctx, $imgResize, &$rewrittenPosterUrl ) {
+					$vp     = SafeScanner::parseOpenTag( $openTag );
+					$poster = trim( (string) ( $vp['attrs']['poster']['value'] ?? '' ) );
+					if ( '' === $poster || 0 === stripos( $poster, 'data:' ) ) {
+						return $openTag;
+					}
+					$pPath = CacheStore::urlToPath( $poster );
+					if ( null === $pPath ) {
+						return $openTag;
+					}
+					$ext = strtolower( (string) pathinfo( $pPath, PATHINFO_EXTENSION ) );
+					if ( ! in_array( $ext, array( 'jpg', 'jpeg', 'png', 'webp' ), true ) ) {
+						return $openTag;
+					}
+					$pDims = ImageQueue::getDimensions( $pPath );
+					if ( null === $pDims || $pDims['w'] <= 0 ) {
+						return $openTag;
+					}
+					$variants = ImageQueue::lookupVariants( $poster, $pPath, $pDims['w'], $imgResize );
+					if ( $variants['missing'] ) {
+						ImageQueue::enqueue( $poster, $pPath, $ctx->requestUrl, $imgResize );
+					}
+					$bestWebp = self::pickPosterWebp( $variants['webp'] );
+					if ( null !== $bestWebp && $bestWebp !== $poster ) {
+						$vp['attrs']['poster'] = array( 'name' => 'poster', 'value' => $bestWebp );
+						if ( null === $rewrittenPosterUrl ) {
+							$rewrittenPosterUrl = array( 'orig' => $poster, 'new' => $bestWebp );
+						}
+						return SafeScanner::buildOpenTag( $vp );
+					}
+					return $openTag;
+				},
+				array()
+			);
+		}
+
+		// Handle non-<img> LCP candidates (Hero <video poster="..."> or Hero CSS background-image).
+		if ( null === $lcpPreloadSpec && null !== $lcpChoice && ! empty( $lcpChoice['url'] ) ) {
+			$lcpHref = $lcpChoice['url'];
+			if ( 'poster' === $lcpChoice['kind'] && null !== $rewrittenPosterUrl && $rewrittenPosterUrl['orig'] === $lcpHref ) {
+				$lcpHref = $rewrittenPosterUrl['new'];
+			}
+			$lcpPreloadSpec = array(
+				'href'          => $lcpHref,
+				'fetchpriority' => 'high',
+			);
+		}
+
+		// Emit finalized LCP preload into HeadInjector Slot 1 (guaranteed synchronized!).
+		if ( $imgLcp && null !== $lcpPreloadSpec ) {
+			if ( isset( $lcpPreloadSpec['multi'] ) ) {
+				foreach ( $lcpPreloadSpec['multi'] as $oneSpec ) {
+					$head->addImagePreload( $oneSpec );
+				}
+			} else {
+				$head->addImagePreload( $lcpPreloadSpec );
+			}
+		}
+
+		// Persist any newly probed image dimensions once.
+		ImageQueue::flushDimensionCache();
+
+		// Restore vaulted blocks & stitch updated <body> back into full HTML.
+		$restoredBody = SafeScanner::restore( $out, $vault );
+		$html         = substr( $html, 0, $bodyStart ) . $restoredBody . substr( $html, $bodyEnd );
+
+		if ( $standalone ) {
+			$html = $head->commit( $html );
+		}
+
+		return $html;
 	}
 
 	/**
-	 * Create (once) and return the 800w webp copy of a local uploads image.
+	 * Fix AI-hallucinated mobile sizes clauses like `(max-width: 768px) 1400px`
+	 * where the declared image slot width exceeds the viewport breakpoint itself.
 	 */
-	private static function resizedVariant( string $src ): ?array {
-		$decoded = html_entity_decode( $src, ENT_QUOTES );
-		$path    = \FeatherCache\CacheStore::urlToPath( $decoded );
-		if ( null === $path || ! function_exists( 'wp_get_image_editor' ) ) {
-			return null;
-		}
-
-		$hash = hash( 'sha256', $decoded . '|' . (string) @filesize( $path ) );
-		$dir  = \FeatherCache\CacheStore::root() . 'assets/';
-		$file = $dir . 'img-' . substr( $hash, 0, 24 ) . '-800.webp';
-
-		if ( file_exists( $file ) ) {
-			return array( 'url' => content_url( 'cache/feathercache/assets/' . basename( $file ) ), 'w' => 800 );
-		}
-
-		$size = @getimagesize( $path );
-		if ( ! $size || $size[0] < 800 ) {
-			return null; // Not oversized — keep the original.
-		}
-
-		$editor = wp_get_image_editor( $path );
-		if ( is_wp_error( $editor ) ) {
-			return null;
-		}
-		$editor->resize( 800, null, false );
-		$editor->set_quality( 80 );
-		$saved = $editor->save( $file );
-		if ( is_wp_error( $saved ) || empty( $saved['path'] ) ) {
-			return null;
-		}
-		// Pointless if the "optimized" copy is not actually smaller.
-		if ( @filesize( $saved['path'] ) >= @filesize( $path ) ) {
-			@unlink( $saved['path'] );
-			return null;
-		}
-		return array( 'url' => content_url( 'cache/feathercache/assets/' . basename( $saved['path'] ) ), 'w' => 800 );
+	public static function fixSizesAttr( string $sizes ): string {
+		$fixed = preg_replace_callback(
+			'/\(\s*max-width\s*:\s*(\d+)px\s*\)\s*(\d+)px/i',
+			function ( $m ) {
+				$bp  = (int) $m[1];
+				$val = (int) $m[2];
+				if ( $bp > 0 && $val > $bp ) {
+					return '(max-width: ' . $bp . 'px) 100vw';
+				}
+				return $m[0];
+			},
+			$sizes
+		);
+		return is_string( $fixed ) ? $fixed : $sizes;
 	}
 
-	/** @var int|false */
-	private static $lcpTagPos = false;
+	/**
+	 * Walk shielded <body> once and inventory all <img>, <picture><source>,
+	 * Hero <video poster>, and Hero inline CSS background-image URLs.
+	 *
+	 * @return array{imgs:array,pictures:array,posters:array,bg_urls:array}
+	 */
+	private static function inventoryBody( string $work ): array {
+		$imgs         = array();
+		$pictures     = array();
+		$posters      = array();
+		$bgUrls       = array();
 
-	/** @var bool */
-	private static $lcpHasSrcset = false;
+		$len          = strlen( $work );
+		$pos          = 0;
+		$headerDepth  = 0;
+		$footerDepth  = 0;
+		$sectionDepth = 0;
+		$topSection   = 0;
+		$activePic    = -1;
 
-	private static function lcpTag( string $tag, string $src, array $sett ): string {
-		if ( false === stripos( $tag, 'fetchpriority' ) ) {
-			$tag = rtrim( rtrim( $tag, '>' ) ) . ' fetchpriority="high" decoding="async">';
-		} elseif ( false === stripos( $tag, 'decoding=' ) ) {
-			$tag = rtrim( rtrim( $tag, '>' ) ) . ' decoding="async">';
+		while ( $pos < $len ) {
+			$lt = strpos( $work, '<', $pos );
+			if ( false === $lt || $lt + 2 >= $len ) {
+				break;
+			}
+			$next = $work[ $lt + 1 ];
+
+			if ( '/' === $next ) {
+				$gt = strpos( $work, '>', $lt + 2 );
+				if ( false === $gt ) {
+					break;
+				}
+				$closeName = strtolower( trim( substr( $work, $lt + 2, $gt - $lt - 2 ) ) );
+				if ( ( 'header' === $closeName || 'nav' === $closeName ) && $headerDepth > 0 ) {
+					$headerDepth--;
+				} elseif ( 'footer' === $closeName && $footerDepth > 0 ) {
+					$footerDepth--;
+				} elseif ( 'section' === $closeName && $sectionDepth > 0 ) {
+					$sectionDepth--;
+				} elseif ( 'picture' === $closeName ) {
+					$activePic = -1;
+				}
+				$pos = $gt + 1;
+				continue;
+			}
+
+			if ( ! ctype_alpha( $next ) ) {
+				$pos = $lt + 1;
+				continue;
+			}
+
+			$nameEnd = $lt + 2;
+			while ( $nameEnd < $len && ( ctype_alnum( $work[ $nameEnd ] ) || '-' === $work[ $nameEnd ] ) ) {
+				$nameEnd++;
+			}
+			$gt = SafeScanner::findTagEnd( $work, $nameEnd, $len );
+			if ( false === $gt ) {
+				break;
+			}
+
+			$tag        = strtolower( substr( $work, $lt + 1, $nameEnd - $lt - 1 ) );
+			$openTag    = substr( $work, $lt, $gt - $lt + 1 );
+			$selfClose  = isset( SafeScanner::VOID_TAGS[ $tag ] ) || SafeScanner::isSelfClosingTag( $work, $lt, $gt );
+			$curSection = ( $sectionDepth > 0 ) ? $topSection : null;
+
+			if ( ! $selfClose ) {
+				if ( 'header' === $tag || 'nav' === $tag ) {
+					$headerDepth++;
+				} elseif ( 'footer' === $tag ) {
+					$footerDepth++;
+				} elseif ( 'section' === $tag ) {
+					if ( 0 === $sectionDepth ) {
+						$topSection++;
+					}
+					$sectionDepth++;
+					$curSection = $topSection;
+				} elseif ( 'picture' === $tag ) {
+					$activePic              = count( $pictures );
+					$pictures[ $activePic ] = array();
+				}
+			}
+
+			if ( 'source' === $tag && $activePic >= 0 ) {
+				$sp = SafeScanner::parseOpenTag( $openTag );
+				$pictures[ $activePic ][] = array(
+					'srcset' => trim( (string) ( $sp['attrs']['srcset']['value'] ?? '' ) ),
+					'sizes'  => self::fixSizesAttr( trim( (string) ( $sp['attrs']['sizes']['value'] ?? '' ) ) ),
+					'type'   => strtolower( trim( (string) ( $sp['attrs']['type']['value'] ?? '' ) ) ),
+					'media'  => trim( (string) ( $sp['attrs']['media']['value'] ?? '' ) ),
+				);
+			} elseif ( 'img' === $tag ) {
+				$imgs[] = array(
+					'start'         => $lt,
+					'end'           => $gt + 1,
+					'parsed'        => SafeScanner::parseOpenTag( $openTag ),
+					'in_header'     => ( $headerDepth > 0 ),
+					'in_footer'     => ( $footerDepth > 0 ),
+					'section'       => $curSection,
+					'picture_index' => $activePic,
+				);
+			} elseif ( 'video' === $tag && 0 === $headerDepth && 0 === $footerDepth && ( null === $curSection || $curSection <= 2 ) ) {
+				$poster = SafeScanner::getAttr( $openTag, 'poster' );
+				if ( null !== $poster && '' !== trim( $poster ) && 0 !== stripos( $poster, 'data:' ) ) {
+					$posters[] = array(
+						'url'     => trim( $poster ),
+						'section' => $curSection,
+					);
+				}
+			}
+
+			// Capture Hero inline CSS background-image in first 2 sections (or top of body).
+			if ( 0 === $headerDepth && 0 === $footerDepth && ( null === $curSection || $curSection <= 2 ) && $lt < 20000 ) {
+				if ( false !== stripos( $openTag, 'background' ) && false !== stripos( $openTag, 'url(' ) ) {
+					$styleVal = (string) SafeScanner::getAttr( $openTag, 'style' );
+					if ( preg_match( '/background(?:-image)?\s*:[^;]*url\(\s*["\']?([^"\')\s]+)["\']?\s*\)/i', $styleVal, $bm ) ) {
+						$bg = trim( $bm[1] );
+						if ( '' !== $bg && 0 !== stripos( $bg, 'data:' ) && ! preg_match( '/\.svg(\?|$)/i', $bg ) ) {
+							$bgUrls[] = array(
+								'url'     => $bg,
+								'section' => $curSection,
+							);
+						}
+					}
+				}
+			}
+
+			$pos = $gt + 1;
 		}
-		// Preload of srcset images would double-download — handled centrally
-		// in process() only for srcset-less images (the common LCP case).
-		return $tag;
+
+		return array(
+			'imgs'     => $imgs,
+			'pictures' => $pictures,
+			'posters'  => $posters,
+			'bg_urls'  => $bgUrls,
+		);
 	}
 
-	private static function lazyTag( string $tag, array $sett ): string {
-		if ( empty( $sett['img_lazy'] ) ) {
-			return $tag;
+	/**
+	 * Score visual candidates and select the true above-the-fold Hero LCP element.
+	 *
+	 * @return array{kind:string,img_index?:int,url?:string,section:?int}|null
+	 */
+	private static function selectLcpCandidate( array $scan, bool $probeDims ): ?array {
+		$bestIdx     = -1;
+		$bestScore   = -1;
+		$bestSection = null;
+
+		foreach ( $scan['imgs'] as $idx => $info ) {
+			if ( $info['in_header'] || $info['in_footer'] ) {
+				continue;
+			}
+			// Do not pick images buried deep in below-the-fold sections (section >= 3).
+			if ( null !== $info['section'] && $info['section'] > 2 ) {
+				continue;
+			}
+
+			$parsed = $info['parsed'];
+			$src    = trim( (string) ( $parsed['attrs']['src']['value'] ?? '' ) );
+			if ( '' === $src || 0 === stripos( $src, 'data:' ) || self::isTrackingOrHidden( $parsed, $src ) ) {
+				continue;
+			}
+
+			$cls = (string) ( $parsed['attrs']['class']['value'] ?? '' );
+			if ( preg_match( self::NON_LCP_PATTERN, $cls . ' ' . $src ) || preg_match( '/\.svg(\?|$)/i', $src ) ) {
+				continue;
+			}
+
+			$w = isset( $parsed['attrs']['width']['value'] ) ? (int) $parsed['attrs']['width']['value'] : 0;
+			$h = isset( $parsed['attrs']['height']['value'] ) ? (int) $parsed['attrs']['height']['value'] : 0;
+
+			if ( ( $w <= 0 || $h <= 0 ) && $probeDims ) {
+				$local = CacheStore::urlToPath( $src );
+				if ( null !== $local ) {
+					$d = ImageQueue::getDimensions( $local );
+					if ( null !== $d ) {
+						$w = $d['w'];
+						$h = $d['h'];
+					}
+				}
+			}
+
+			// Reject small decorative icons/thumbnails when dimensions are known.
+			if ( $w > 0 && $h > 0 && ( $w < 200 || $h < 120 || ( $w * $h ) < 40000 ) ) {
+				continue;
+			}
+
+			$score = 100;
+
+			// Explicit developer/theme LCP hint wins immediately.
+			$explicit = isset( $parsed['attrs']['data-ec-lcp'] )
+				|| ( isset( $parsed['attrs']['fetchpriority']['value'] ) && 0 === strcasecmp( (string) $parsed['attrs']['fetchpriority']['value'], 'high' ) );
+			if ( $explicit ) {
+				$score += 10000;
+			}
+
+			// Strongly favor first hero section & earlier DOM position.
+			if ( 1 === $info['section'] ) {
+				$score += 300;
+			} elseif ( null === $info['section'] && $idx < 3 ) {
+				$score += 200;
+			}
+			$score -= $idx * 15;
+
+			// Area bonus (capped so giant offscreen images don't beat explicit hero).
+			if ( $w > 0 && $h > 0 ) {
+				$score += min( 500, (int) ( ( $w * $h ) / 2000 ) );
+			}
+
+			if ( preg_match( '/(?:hero|banner|poster|lcp|featured|cover)/i', $cls . ' ' . $src ) ) {
+				$score += 150;
+			}
+
+			if ( $score > $bestScore ) {
+				$bestScore   = $score;
+				$bestIdx     = $idx;
+				$bestSection = $info['section'];
+			}
 		}
 
-		// Already lazy or opted out.
-		if ( preg_match( '#\bloading\s*=#i', $tag ) ) {
-			return $tag;
-		}
-		if ( preg_match( '#(skip-lazy|no-lazy|data-lzl|lazyload|data-noptim)#i', $tag ) ) {
-			return $tag;
-		}
-
-		$width  = self::attr( $tag, 'width' );
-		if ( null !== $width && '' !== $width && (int) $width <= 2 ) {
-			return $tag; // Tracking pixel — must fire immediately.
-		}
-		if ( preg_match( '#(style=["\'][^"\']*display\s*:\s*none)#i', $tag ) ) {
-			return $tag;
-		}
-		$src = self::attr( $tag, 'src' );
-		if ( null === $src || '' === $src ) {
-			return $tag;
+		if ( $bestIdx >= 0 ) {
+			return array(
+				'kind'      => 'img',
+				'img_index' => $bestIdx,
+				'section'   => $bestSection,
+			);
 		}
 
-		return rtrim( rtrim( $tag, '>' ) ) . ' loading="lazy" decoding="async">';
-	}
-
-	private static function attr( string $tag, string $name ): ?string {
-		if ( preg_match( '#(?<![\w-])' . $name . '=["\']([^"\']*)["\']#i', $tag, $m ) ) {
-			return $m[1];
+		if ( ! empty( $scan['posters'] ) ) {
+			return array(
+				'kind'    => 'poster',
+				'url'     => $scan['posters'][0]['url'],
+				'section' => $scan['posters'][0]['section'],
+			);
 		}
+
+		if ( ! empty( $scan['bg_urls'] ) ) {
+			return array(
+				'kind'    => 'bg',
+				'url'     => $scan['bg_urls'][0]['url'],
+				'section' => $scan['bg_urls'][0]['section'],
+			);
+		}
+
 		return null;
+	}
+
+	/**
+	 * Build an exact HeadInjector preload specification matching the finalized
+	 * <picture> / <img> markup so Chrome NEVER double-downloads the LCP image.
+	 */
+	private static function buildPreloadSpec( array $parsed, string $wrapAvif, string $wrapWebp, array $pictureSources ): array {
+		$sizes = trim( (string) ( $parsed['attrs']['sizes']['value'] ?? '' ) );
+
+		// 1. If Images wrapped this LCP <img> in a newly generated AVIF/WebP <picture>:
+		if ( '' !== $wrapAvif ) {
+			return array(
+				'imagesrcset'   => $wrapAvif,
+				'imagesizes'    => '' !== $sizes ? $sizes : '100vw',
+				'type'          => 'image/avif',
+				'fetchpriority' => 'high',
+			);
+		}
+		if ( '' !== $wrapWebp ) {
+			return array(
+				'imagesrcset'   => $wrapWebp,
+				'imagesizes'    => '' !== $sizes ? $sizes : '100vw',
+				'type'          => 'image/webp',
+				'fetchpriority' => 'high',
+			);
+		}
+
+		// 2. Existing <picture><source> elements (supports art-directed media queries & WebP/AVIF sources!):
+		if ( ! empty( $pictureSources ) ) {
+			$mediaSpecs = array();
+			$bestPlain  = null;
+
+			foreach ( $pictureSources as $s ) {
+				if ( '' === $s['srcset'] ) {
+					continue;
+				}
+				$spec = array(
+					'imagesrcset'   => $s['srcset'],
+					'imagesizes'    => '' !== $s['sizes'] ? $s['sizes'] : ( '' !== $sizes ? $sizes : '100vw' ),
+					'type'          => $s['type'],
+					'media'         => $s['media'],
+					'fetchpriority' => 'high',
+				);
+				if ( '' !== $s['media'] ) {
+					$mediaSpecs[] = $spec;
+				} elseif ( null === $bestPlain ) {
+					// First non-media <source> in <picture> is highest format priority (e.g. avif -> webp).
+					$bestPlain = $spec;
+				}
+			}
+
+			if ( ! empty( $mediaSpecs ) ) {
+				return array( 'multi' => array_slice( $mediaSpecs, 0, 2 ) );
+			}
+			if ( null !== $bestPlain ) {
+				return $bestPlain;
+			}
+		}
+
+		// 3. Responsive <img srcset="..." sizes="...">:
+		$srcset = trim( (string) ( $parsed['attrs']['srcset']['value'] ?? '' ) );
+		if ( '' !== $srcset ) {
+			return array(
+				'imagesrcset'   => $srcset,
+				'imagesizes'    => '' !== $sizes ? $sizes : '100vw',
+				'fetchpriority' => 'high',
+			);
+		}
+
+		// 4. Plain single-src <img>:
+		$src = trim( (string) ( $parsed['attrs']['src']['value'] ?? '' ) );
+		return array(
+			'href'          => $src,
+			'fetchpriority' => 'high',
+		);
+	}
+
+	private static function formatSrcset( array $widthMap ): string {
+		ksort( $widthMap );
+		$parts = array();
+		foreach ( $widthMap as $w => $url ) {
+			$parts[] = $url . ' ' . (int) $w . 'w';
+		}
+		return implode( ', ', $parts );
+	}
+
+	/**
+	 * Pick the ideal WebP variant for <video poster> (prefers 768w, else smallest >=480w, else largest available).
+	 *
+	 * @param array<int,string> $webpMap
+	 */
+	private static function pickPosterWebp( array $webpMap ): ?string {
+		if ( empty( $webpMap ) ) {
+			return null;
+		}
+		if ( isset( $webpMap[768] ) ) {
+			return $webpMap[768];
+		}
+		ksort( $webpMap );
+		foreach ( $webpMap as $w => $url ) {
+			if ( $w >= 480 ) {
+				return $url;
+			}
+		}
+		return (string) end( $webpMap );
+	}
+
+	private static function isTrackingOrHidden( array $parsed, string $src ): bool {
+		if ( isset( $parsed['attrs']['width']['value'] ) && '' !== $parsed['attrs']['width']['value'] && (int) $parsed['attrs']['width']['value'] <= 2 ) {
+			return true;
+		}
+		if ( isset( $parsed['attrs']['height']['value'] ) && '' !== $parsed['attrs']['height']['value'] && (int) $parsed['attrs']['height']['value'] <= 2 ) {
+			return true;
+		}
+		if ( isset( $parsed['attrs']['style']['value'] ) && preg_match( '/display\s*:\s*none/i', (string) $parsed['attrs']['style']['value'] ) ) {
+			return true;
+		}
+		if ( isset( $parsed['attrs']['hidden'] ) ) {
+			return true;
+		}
+		return false;
+	}
+
+	private static function isTrpFlag( array $parsed, string $src ): bool {
+		$cls = (string) ( $parsed['attrs']['class']['value'] ?? '' );
+		return false !== stripos( $cls, 'trp-flag' ) || false !== stripos( $src, '/flags/' );
+	}
+
+	private static function isSmallIcon( array $parsed, ?array $dims, string $src ): bool {
+		$cls = (string) ( $parsed['attrs']['class']['value'] ?? '' );
+		if ( preg_match( self::NON_LCP_PATTERN, $cls . ' ' . $src ) ) {
+			return true;
+		}
+		$w = isset( $parsed['attrs']['width']['value'] ) ? (int) $parsed['attrs']['width']['value'] : ( null !== $dims ? $dims['w'] : 0 );
+		$h = isset( $parsed['attrs']['height']['value'] ) ? (int) $parsed['attrs']['height']['value'] : ( null !== $dims ? $dims['h'] : 0 );
+		return $w > 0 && $h > 0 && $w <= 64 && $h <= 64;
 	}
 }

@@ -14,20 +14,65 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Syntax check (php -l)
-        run: find . -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: Setup PHP ${{ matrix.php }}
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: zlib, gd
 
-      - name: Run portable test harness
+      - name: Syntax check (php -l)
+        run: find . -name '*.php' -not -path './tests/tmp/*' -print0 | xargs -0 -n1 php -l
+
+      - name: Static security & hygiene gates (0 BOM, pure drop-in, 0 eval)
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          errors = []
+          root = pathlib.Path('.')
+          for p in sorted(root.rglob('*.php')):
+              if 'tests/tmp' in p.as_posix() or '.git' in p.parts:
+                  continue
+              raw = p.read_bytes()
+              if raw.startswith(b'\xef\xbb\xbf'):
+                  errors.append(f'UTF-8 BOM found: {p}')
+              txt = raw.decode('utf-8', errors='replace')
+              if re.search(r'(?<![a-zA-Z0-9_])eval\s*\(', txt):
+                  errors.append(f'Forbidden eval() found: {p}')
+
+          wp_re = re.compile(r'\b(wp_[a-z_]+|get_option|update_option|add_action|add_filter|home_url|content_url|is_ssl|is_admin|absint|esc_html|esc_attr)\s*\(')
+          for pure in ['advanced-cache.php', 'includes/KeyNormalizer.php']:
+              txt = pathlib.Path(pure).read_text(encoding='utf-8')
+              m = wp_re.search(txt)
+              if m:
+                  errors.append(f'Forbidden WP function "{m.group(0)}" in pure-PHP file: {pure}')
+
+          if errors:
+              for e in errors:
+                  print('FAIL:', e)
+              sys.exit(1)
+          print('Static security & hygiene gates OK')
+          PY
+
+      - name: Run portable unit & pipeline test suite (Phase A)
         run: php tests/run-tests.php
 
-      - name: Package check (zip entries must use forward slashes)
+      - name: Run real HTTP drop-in serve tests (Phase B)
+        run: php tests/serve-test.php
+
+      - name: Package check (feathercache/ root & forward slashes)
         run: |
-          zip -r -q /tmp/evolutioncache.zip .
+          rm -rf tests/tmp tests/expected.html /tmp/fc-stage /tmp/evolutioncache.zip
+          mkdir -p /tmp/fc-stage/feathercache
+          cp -a advanced-cache.php feathercache.php uninstall.php includes README.md README.zh-CN.md readme.txt AGENTS.md CHANGELOG.md LICENSE SECURITY.md docs /tmp/fc-stage/feathercache/
+          (cd /tmp/fc-stage && zip -r -q /tmp/evolutioncache.zip feathercache)
           python3 - <<'PY'
           import zipfile, sys
-          bad = [n for n in zipfile.ZipFile('/tmp/evolutioncache.zip').namelist() if '\\' in n]
-          if bad:
-              print('Backslash entries (breaks WP installs):', bad)
+          names = zipfile.ZipFile('/tmp/evolutioncache.zip').namelist()
+          bad_slash = [n for n in names if '\\' in n]
+          bad_root = [n for n in names if not n.startswith('feathercache/')]
+          if bad_slash or bad_root:
+              print('Invalid zip entries:', bad_slash, bad_root)
               sys.exit(1)
-          print('zip entries OK')
+          print(f'Distributable zip OK ({len(names)} entries)')
           PY

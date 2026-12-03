@@ -2,9 +2,8 @@
 /**
  * REST API endpoints for AI agent takeover (Codex, ZCode, WorkBuddy, …).
  *
- * Auth: WordPress Application Passwords (Basic) or cookie + nonce.
- * Every route requires manage_options. Read-only by default; mutating
- * routes are POST-only and take no path/user input.
+ * Auth: WordPress Application Passwords (Basic), cookie+nonce, or dedicated
+ * X-EvolutionCache-Key header. Every route requires manage_options.
  *
  * @package FeatherCache
  */
@@ -20,39 +19,91 @@ final class Rest {
 	}
 
 	public static function routes(): void {
+		register_rest_route(
+			'evolutioncache/v1',
+			'/status',
+			array(
+				'methods'             => 'GET',
+				'permission_callback' => array( __CLASS__, 'canManage' ),
+				'callback'            => array( __CLASS__, 'status' ),
+			)
+		);
 
-		register_rest_route( 'evolutioncache/v1', '/status', array(
-			'methods'             => 'GET',
-			'permission_callback' => array( __CLASS__, 'canManage' ),
-			'callback'            => array( __CLASS__, 'status' ),
-		) );
+		register_rest_route(
+			'evolutioncache/v1',
+			'/flush',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => array( __CLASS__, 'canManage' ),
+				'callback'            => array( __CLASS__, 'flush' ),
+			)
+		);
 
-		register_rest_route( 'evolutioncache/v1', '/flush', array(
-			'methods'             => 'POST',
-			'permission_callback' => array( __CLASS__, 'canManage' ),
-			'callback'            => array( __CLASS__, 'flush' ),
-		) );
+		register_rest_route(
+			'evolutioncache/v1',
+			'/purge',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => array( __CLASS__, 'canManage' ),
+				'callback'            => array( __CLASS__, 'purge' ),
+			)
+		);
 
-		register_rest_route( 'evolutioncache/v1', '/warm', array(
-			'methods'             => 'POST',
-			'permission_callback' => array( __CLASS__, 'canManage' ),
-			'callback'            => array( __CLASS__, 'warm' ),
-		) );
+		register_rest_route(
+			'evolutioncache/v1',
+			'/warm',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => array( __CLASS__, 'canManage' ),
+				'callback'            => array( __CLASS__, 'warm' ),
+			)
+		);
 
-		register_rest_route( 'evolutioncache/v1', '/settings', array(
-			'methods'             => 'GET',
-			'permission_callback' => array( __CLASS__, 'canManage' ),
-			'callback'            => array( __CLASS__, 'settings' ),
-		) );
+		register_rest_route(
+			'evolutioncache/v1',
+			'/warmer',
+			array(
+				'methods'             => 'GET',
+				'permission_callback' => array( __CLASS__, 'canManage' ),
+				'callback'            => array( __CLASS__, 'warmer' ),
+			)
+		);
+
+		register_rest_route(
+			'evolutioncache/v1',
+			'/critical-css',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => array( __CLASS__, 'canManage' ),
+				'callback'            => array( __CLASS__, 'criticalCss' ),
+			)
+		);
+
+		register_rest_route(
+			'evolutioncache/v1',
+			'/settings',
+			array(
+				'methods'             => 'GET',
+				'permission_callback' => array( __CLASS__, 'canManage' ),
+				'callback'            => array( __CLASS__, 'settings' ),
+			)
+		);
 	}
 
-	public static function canManage(): bool {
+	/**
+	 * @param \WP_REST_Request|null $request
+	 */
+	public static function canManage( $request = null ): bool {
 		if ( current_user_can( 'manage_options' ) ) {
 			return true;
 		}
-		// Key-based agent auth: some hosts strip the Authorization header that
-		// Application Passwords need, so accept a dedicated secret header too.
-		$provided = isset( $_SERVER['HTTP_X_EVOLUTIONCACHE_KEY'] ) ? (string) $_SERVER['HTTP_X_EVOLUTIONCACHE_KEY'] : '';
+		$provided = '';
+		if ( is_object( $request ) && method_exists( $request, 'get_header' ) ) {
+			$provided = (string) $request->get_header( 'x-evolutioncache-key' );
+		}
+		if ( '' === $provided && isset( $_SERVER['HTTP_X_EVOLUTIONCACHE_KEY'] ) ) {
+			$provided = (string) $_SERVER['HTTP_X_EVOLUTIONCACHE_KEY'];
+		}
 		if ( '' === $provided ) {
 			return false;
 		}
@@ -61,80 +112,215 @@ final class Rest {
 	}
 
 	/**
-	 * GET /evolutioncache/v1/status — everything an agent needs to reason.
+	 * GET /evolutioncache/v1/status
 	 */
 	public static function status() {
-		$sett    = Options::all();
-		$stats   = CacheStore::stats();
-		$dropin  = 'missing';
+		$sett   = Options::all();
+		$stats  = CacheStore::stats();
+		$dropin = 'missing';
 		if ( Dropin::foreignDropinExists() ) {
 			$dropin = 'conflict';
 		} elseif ( Dropin::isOurs() ) {
 			$dropin = ( defined( 'WP_CACHE' ) && constant( 'WP_CACHE' ) ) ? 'active' : 'no-wp-cache';
 		}
 
-		return rest_ensure_response( array(
-			'plugin'       => 'EvolutionCache',
-			'version'      => FEATHERCACHE_VERSION,
-			'page_cache'   => empty( $sett['page_cache'] ) ? 'off' : 'on',
-			'dropin'       => $dropin,
-			'js_mode'      => $sett['js_mode'],
-			'mobile_cache' => empty( $sett['mobile_cache'] ) ? 'off' : 'on',
-			'files'        => $stats['files'],
-			'bytes'        => $stats['bytes'],
-			'last_flush'   => (int) get_option( 'feathercache_last_flush' ),
-			'last_warm'    => (int) get_option( 'feathercache_last_warm' ),
-			'endpoints'    => array(
-				'status'   => rest_url( 'evolutioncache/v1/status' ),
-				'flush'    => rest_url( 'evolutioncache/v1/flush' ),
-				'warm'     => rest_url( 'evolutioncache/v1/warm' ),
-				'settings' => rest_url( 'evolutioncache/v1/settings' ),
-			),
-		) );
+		return rest_ensure_response(
+			array(
+				'plugin'             => 'EvolutionCache',
+				'version'            => FEATHERCACHE_VERSION,
+				'page_cache'         => empty( $sett['page_cache'] ) ? 'off' : 'on',
+				'dropin'             => $dropin,
+				'js_mode'            => $sett['js_mode'],
+				'mobile_cache'       => empty( $sett['mobile_cache'] ) ? 'off' : 'on',
+				'purge_mode'         => $sett['purge_mode'],
+				'cache_ttl'          => (int) $sett['cache_ttl'],
+				'cache_swr'          => (int) $sett['cache_swr'],
+				'brotli_available'   => function_exists( 'brotli_compress' ),
+				'litespeed_detected' => ServerBridge::isLiteSpeed(),
+				'files'              => $stats['files'],
+				'bytes'              => $stats['bytes'],
+				'pages'              => $stats['pages'],
+				'page_bytes'         => $stats['page_bytes'],
+				'assets'             => $stats['assets'],
+				'asset_bytes'        => $stats['asset_bytes'],
+				'critical'           => $stats['critical'],
+				'images'             => ( class_exists( '\\FeatherCache\\Opt\\ImageQueue' ) && method_exists( Opt\ImageQueue::class, 'status' ) ) ? Opt\ImageQueue::status() : array(),
+				'last_flush'         => (int) get_option( 'feathercache_last_flush' ),
+				'last_warm'          => (int) get_option( 'feathercache_last_warm' ),
+				'warmer'             => Warmer::status(),
+				'endpoints'          => array(
+					'status'       => rest_url( 'evolutioncache/v1/status' ),
+					'flush'        => rest_url( 'evolutioncache/v1/flush' ),
+					'purge'        => rest_url( 'evolutioncache/v1/purge' ),
+					'warm'         => rest_url( 'evolutioncache/v1/warm' ),
+					'warmer'       => rest_url( 'evolutioncache/v1/warmer' ),
+					'critical_css' => rest_url( 'evolutioncache/v1/critical-css' ),
+					'settings'     => rest_url( 'evolutioncache/v1/settings' ),
+				),
+			)
+		);
 	}
 
 	/**
-	 * POST /evolutioncache/v1/flush — purge all cached pages.
+	 * POST /evolutioncache/v1/flush — hard purge all cached pages (optional {"assets":true}).
+	 *
+	 * @param \WP_REST_Request $request
 	 */
-	public static function flush() {
-		CacheStore::flush();
+	public static function flush( $request ) {
+		$includeAssets = is_object( $request ) && method_exists( $request, 'get_param' )
+			? (bool) $request->get_param( 'assets' )
+			: false;
+
+		CacheStore::flush( $includeAssets );
 		Dropin::writeConfig();
 
-		return rest_ensure_response( array(
-			'ok'      => true,
-			'action'  => 'flush',
-			'time'    => time(),
-			'message' => 'Cache flushed.',
-		) );
+		return rest_ensure_response(
+			array(
+				'ok'      => true,
+				'action'  => 'flush',
+				'assets'  => $includeAssets,
+				'time'    => time(),
+				'message' => $includeAssets ? 'Cache and generated assets flushed.' : 'Cache flushed.',
+			)
+		);
 	}
 
 	/**
-	 * POST /evolutioncache/v1/warm — queue a warm-up crawl.
+	 * POST /evolutioncache/v1/purge — targeted URL purge {"urls":["/path/"],"soft":false}.
+	 *
+	 * @param \WP_REST_Request $request
+	 */
+	public static function purge( $request ) {
+		$rawUrls = $request->get_param( 'urls' );
+		if ( is_string( $rawUrls ) ) {
+			$rawUrls = array( $rawUrls );
+		}
+		if ( ! is_array( $rawUrls ) || empty( $rawUrls ) ) {
+			return new \WP_Error( 'ec_invalid_urls', 'Provide a non-empty "urls" array.', array( 'status' => 400 ) );
+		}
+
+		$soft  = (bool) $request->get_param( 'soft' );
+		$clean = array();
+		foreach ( array_slice( $rawUrls, 0, 100 ) as $u ) {
+			if ( ! is_string( $u ) ) {
+				continue;
+			}
+			$u = trim( $u );
+			if ( '' === $u ) {
+				continue;
+			}
+			if ( '/' === $u[0] && 0 !== strpos( $u, '//' ) ) {
+				$clean[] = $u;
+			} elseif ( Warmer::isOwnUrl( $u ) ) {
+				$clean[] = $u;
+			}
+		}
+
+		if ( empty( $clean ) ) {
+			return new \WP_Error( 'ec_no_valid_urls', 'No valid same-site URLs or paths provided.', array( 'status' => 400 ) );
+		}
+
+		$res = PurgeIndex::purgeUrls( $clean, $soft );
+
+		return rest_ensure_response(
+			array(
+				'ok'           => true,
+				'action'       => 'purge',
+				'soft'         => $soft,
+				'purged_urls'  => $res['urls'],
+				'purged_files' => $res['files'],
+				'time'         => time(),
+			)
+		);
+	}
+
+	/**
+	 * POST /evolutioncache/v1/warm — queue a warm-up crawl via single cron event args
+	 * (does NOT mutate saved warmer_limit in DB).
+	 *
+	 * @param \WP_REST_Request $request
 	 */
 	public static function warm( $request ) {
 		$limit = absint( $request->get_param( 'limit' ) );
-		if ( $limit > 0 ) {
-			$s              = Options::all();
-			$s['warmer_limit'] = min( $limit, 500 );
-			update_option( Options::OPT, $s, false );
+		if ( $limit > 500 ) {
+			$limit = 500;
+		}
+		$reset = $request->get_param( 'reset' );
+		$reset = ( null === $reset ) ? true : (bool) $reset;
+
+		// Schedule at time() (<= microtime(true)) so spawn_cron() immediately picks up the ready event!
+		wp_schedule_single_event( time(), Warmer::CRON_NOW, array( $limit, $reset ) );
+		if ( function_exists( 'spawn_cron' ) ) {
+			spawn_cron();
 		}
 
-		wp_schedule_single_event( time() + 5, Warmer::CRON_NOW );
-		spawn_cron();
+		$effectiveLimit = $limit > 0 ? $limit : ( (int) Options::all()['warmer_limit'] ?: 100 );
 
-		return rest_ensure_response( array(
-			'ok'      => true,
-			'action'  => 'warm',
-			'message' => 'Warm-up scheduled (runs in ~5s via cron).',
-		) );
+		return rest_ensure_response(
+			array(
+				'ok'      => true,
+				'action'  => 'warm',
+				'limit'   => $effectiveLimit,
+				'reset'   => $reset,
+				'message' => 'Warm-up scheduled (spawned asynchronously via WP-Cron).',
+			)
+		);
 	}
 
 	/**
-	 * GET /evolutioncache/v1/settings — current settings (read-only).
+	 * GET /evolutioncache/v1/warmer — live cursor progress.
+	 */
+	public static function warmer() {
+		return rest_ensure_response( Warmer::status() );
+	}
+
+	/**
+	 * POST /evolutioncache/v1/critical-css — push precomputed Mode B Critical CSS
+	 * for a specific URL path: {"path":"/","css":"...","mobile":false}.
+	 *
+	 * @param \WP_REST_Request $request
+	 */
+	public static function criticalCss( $request ) {
+		$path = trim( (string) $request->get_param( 'path' ) );
+		$css  = (string) $request->get_param( 'css' );
+		$mob  = (bool) $request->get_param( 'mobile' );
+
+		if ( '' === $path || '/' !== $path[0] || 0 === strpos( $path, '//' ) || strlen( $path ) > 1024 ) {
+			return new \WP_Error( 'ec_invalid_path', 'Provide a valid root-relative "path" starting with "/".', array( 'status' => 400 ) );
+		}
+
+		$ok = CacheStore::putCriticalCss( $path, $css, $mob );
+		if ( ! $ok ) {
+			return new \WP_Error( 'ec_write_failed', 'Failed to store Critical CSS.', array( 'status' => 500 ) );
+		}
+
+		// Soft-invalidate the path so the next visit picks up the updated Critical CSS seamlessly.
+		PurgeIndex::purgeUrls( array( $path ), true );
+
+		return rest_ensure_response(
+			array(
+				'ok'     => true,
+				'action' => 'critical-css',
+				'path'   => KeyNormalizer::normalizePathForIndex( $path ),
+				'mobile' => $mob,
+				'bytes'  => strlen( Options::sanitizeCss( $css ) ),
+			)
+		);
+	}
+
+	/**
+	 * GET /evolutioncache/v1/settings — current settings (read-only, API key masked).
 	 */
 	public static function settings() {
-		return rest_ensure_response( array(
-			'settings' => Options::all(),
-		) );
+		$s = Options::all();
+		unset( $s['api_key'] );
+		$s['api_key_configured'] = '' !== Options::maskedApiKey();
+		$s['api_key_masked']     = Options::maskedApiKey();
+
+		return rest_ensure_response(
+			array(
+				'settings' => $s,
+			)
+		);
 	}
 }

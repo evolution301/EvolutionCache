@@ -1,10 +1,10 @@
-# AI Integration Guide / AI 集成指南
+# AI Integration Guide / AI 集成指南 (v2.0)
 
 English | [中文](#中文)
 
-This guide is the deep-dive companion to [AGENTS.md](../AGENTS.md), written for
-teams connecting AI coding agents (Codex, ZCode, WorkBuddy, Claude Code, Cursor…)
-to a WordPress site running EvolutionCache.
+This guide is the deep-dive companion to [AGENTS.md](../AGENTS.md) for connecting AI coding
+agents (Codex, ZCode, WorkBuddy, Claude Code, Cursor…) to a WordPress site running
+**EvolutionCache v2.0**.
 
 ---
 
@@ -12,92 +12,119 @@ to a WordPress site running EvolutionCache.
 
 ### Option A — REST API (recommended for remote agents)
 
-1. Create an Application Password: **WP Admin → Users → Profile → Application Passwords**.
-2. Call the API with HTTP Basic auth (use the application password, not the login password):
+EvolutionCache v2.0 supports two authentication methods (all routes require `manage_options`
+or the dedicated plugin API key):
+
+1. **Dedicated API Key (recommended — works even on hosts that strip `Authorization` headers)**:
+   Copy the key from **WP Admin → EvolutionCache → AI 接管** and pass header `X-EvolutionCache-Key: <KEY>`.
+   Clicking **重新生成** atomically rotates the key and immediately invalidates the old key and SWR HMAC secret.
+2. **WordPress Application Password**: **WP Admin → Users → Profile → Application Passwords** (HTTP Basic).
 
 ```bash
 SITE=https://example.com
-AUTH="admin:YOUR-APP-PASSWORD"
+KEY="YOUR-EVOLUTIONCACHE-API-KEY"
 
-curl -u "$AUTH" "$SITE/wp-json/evolutioncache/v1/status"    # full health snapshot
-curl -u "$AUTH" "$SITE/wp-json/evolutioncache/v1/settings"  # current settings
-curl -u "$AUTH" -X POST "$SITE/wp-json/evolutioncache/v1/flush"
-curl -u "$AUTH" -X POST -H "Content-Type: application/json" \
-     -d '{"limit":150}' "$SITE/wp-json/evolutioncache/v1/warm"
+# 1. Health snapshot (version, dropin, Brotli, LiteSpeed, SWR, warmer cursor)
+curl -H "X-EvolutionCache-Key: $KEY" "$SITE/wp-json/evolutioncache/v1/status"
+
+# 2. Current settings (api_key is always masked)
+curl -H "X-EvolutionCache-Key: $KEY" "$SITE/wp-json/evolutioncache/v1/settings"
+
+# 3. Targeted URL purge (preferred after page edits — preserves rest of cache)
+curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"urls":["/leather-sofa-manufacturer/","/ar/leather-sofa-manufacturer/"],"soft":false}' \
+     "$SITE/wp-json/evolutioncache/v1/purge"
+
+# 4. Full hard flush (set "assets":true to also clear generated CSS/WebP/AVIF copies)
+curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"assets":false}' "$SITE/wp-json/evolutioncache/v1/flush"
+
+# 5. Trigger cursor-based warmer (does NOT mutate saved warmer_limit) + poll progress
+curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"limit":150,"reset":true}' "$SITE/wp-json/evolutioncache/v1/warm"
+curl -H "X-EvolutionCache-Key: $KEY" "$SITE/wp-json/evolutioncache/v1/warmer"
+
+# 6. Mode B: push exact Playwright/AI-extracted Critical CSS for a specific path
+curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"path":"/","css":"body{margin:0}.hero{min-height:80vh}","mobile":false}' \
+     "$SITE/wp-json/evolutioncache/v1/critical-css"
 ```
-
-`status` response fields: `version`, `page_cache`, `dropin` (`active|conflict|
-no-wp-cache|missing`), `js_mode`, `files`, `bytes`, `last_flush`, `last_warm`,
-and the endpoint list (self-describing for agents).
 
 ### Option B — WP-CLI (server/SSH agents)
 
 ```bash
 wp evolutioncache status
-wp evolutioncache flush
-wp evolutioncache warm --limit=200
+wp evolutioncache purge /leather-sofa-manufacturer/ /ar/leather-sofa-manufacturer/
+wp evolutioncache purge /leather-sofa-manufacturer/ --soft
+wp evolutioncache flush --assets
+wp evolutioncache warm --limit=200 --budget=0 --reset
 wp evolutioncache config
 ```
 
-### Agent playbook / 代理标准流程
+### Agent playbook
 
-1. **Read** `status` → decide.
-2. **After content publishes**: `flush` then `warm`.
-3. **If `dropin: conflict`**: another page-cache plugin holds
-   `wp-content/advanced-cache.php` — deactivate it, then reactivate EvolutionCache.
-4. **If `dropin: missing/no-wp-cache`**: deactivate + reactivate EvolutionCache (the
-   activation hook installs the drop-in and sets `WP_CACHE`).
-5. **Verify**: `curl -sI https://example.com/ | grep -i x-feather` → expect `HIT (d)`.
-
-### Safety contract
-
-All endpoints require `manage_options`. Agents get an administrator-scoped
-application password and nothing more. Mutating endpoints accept no user input
-beyond an integer `limit`. The plugin itself never performs outbound requests.
+1. **Inspect** `GET /status` before taking action.
+2. **After single-page / multilingual deploys**: call `POST /purge` with the changed paths
+   (prefer targeted purge over full `flush`), then `POST /warm`.
+3. **After global theme/CSS changes**: call `POST /flush` (`{"assets":true}`), then `POST /warm`.
+4. **Optional Mode B Critical CSS pipeline**: an external Playwright/AI script extracts exact
+   above-the-fold CSS per template and pushes it via `POST /critical-css` (the plugin itself
+   never makes outbound requests).
+5. **Verify delivery**: `curl -sI https://example.com/` → expect `X-FeatherCache: HIT (d)`,
+   `ETag`, `Age`, `Vary: Accept-Encoding`, and `Content-Encoding: br` or `gzip`.
 
 ---
 
 ## 中文
 
-### 方案 A — REST API（推荐给远程代理）
+### 方案 A — REST API（推荐给远程 AI 代理）
 
-1. 创建应用密码：**后台 → 用户 → 个人资料 → 应用密码**。
-2. 使用 HTTP Basic 认证调用（用应用密码，不是登录密码）：
+支持两种认证方式（优先推荐专用密钥头，避免部分主机剥离 `Authorization` 头）：
+
+1. **专用 API 密钥（推荐）**：在 **后台 → EvolutionCache → AI 接管** 复制密钥，通过请求头 `X-EvolutionCache-Key: 密钥` 调用。点击"重新生成"立即原子轮换并作废旧密钥与内部 SWR 签名。
+2. **WordPress 应用密码**：**后台 → 用户 → 个人资料 → 应用密码**（HTTP Basic 认证）。
 
 ```bash
 SITE=https://你的域名
-AUTH="admin:你的应用密码"
+KEY="后台复制的 API 密钥"
 
-curl -u "$AUTH" "$SITE/wp-json/evolutioncache/v1/status"    # 完整状态
-curl -u "$AUTH" "$SITE/wp-json/evolutioncache/v1/settings"  # 当前设置
-curl -u "$AUTH" -X POST "$SITE/wp-json/evolutioncache/v1/flush"
-curl -u "$AUTH" -X POST -H "Content-Type: application/json" \
-     -d '{"limit":150}' "$SITE/wp-json/evolutioncache/v1/warm"
+# 1. 健康状态（版本、drop-in、Brotli/LiteSpeed 探测、SWR、预热游标）
+curl -H "X-EvolutionCache-Key: $KEY" "$SITE/wp-json/evolutioncache/v1/status"
+
+# 2. 查看配置（api_key 自动脱敏不回传明文）
+curl -H "X-EvolutionCache-Key: $KEY" "$SITE/wp-json/evolutioncache/v1/settings"
+
+# 3. 精准按 URL 清缓存（推荐：改单页不误杀全站；soft=true 触发 SWR 无缝软刷新）
+curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"urls":["/leather-sofa-manufacturer/","/ar/leather-sofa-manufacturer/"],"soft":false}' \
+     "$SITE/wp-json/evolutioncache/v1/purge"
+
+# 4. 全站硬清（{"assets":true} 可连同优化生成的 CSS/WebP/AVIF 副本一并清空）
+curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"assets":false}' "$SITE/wp-json/evolutioncache/v1/flush"
+
+# 5. 启动断点游标预热（不篡改数据库里的 warmer_limit）与查询实时进度
+curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"limit":150,"reset":true}' "$SITE/wp-json/evolutioncache/v1/warm"
+curl -H "X-EvolutionCache-Key: $KEY" "$SITE/wp-json/evolutioncache/v1/warmer"
+
+# 6. Mode B：推送外部 Playwright / AI 精确提取的页面 Critical CSS（自动软刷新该页）
+curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"path":"/","css":"body{margin:0}.hero{min-height:80vh}","mobile":false}' \
+     "$SITE/wp-json/evolutioncache/v1/critical-css"
 ```
 
-`status` 返回：`version`、`page_cache`、`dropin`（active/conflict/no-wp-cache/missing）、
-`js_mode`、`files`、`bytes`、`last_flush`、`last_warm` 和端点列表（自描述，方便 AI 探索）。
-
-### 方案 B — WP-CLI（服务器/SSH 代理）
+### 方案 B — WP-CLI（SSH / 服务器代理）
 
 ```bash
 wp evolutioncache status
-wp evolutioncache flush
-wp evolutioncache warm --limit=200
+wp evolutioncache purge /leather-sofa-manufacturer/ /ar/leather-sofa-manufacturer/
+wp evolutioncache purge /leather-sofa-manufacturer/ --soft
+wp evolutioncache flush --assets
+wp evolutioncache warm --limit=200 --budget=0 --reset
 wp evolutioncache config
 ```
 
-### 代理标准流程
-
-1. **读** `status` → 判断状态。
-2. **内容发布后**：先 `flush` 再 `warm`。
-3. **`dropin: conflict`**：另一个页缓存插件占用了 `wp-content/advanced-cache.php`——
-   停用它，再重新激活 EvolutionCache。
-4. **`dropin: missing/no-wp-cache`**：停用再激活 EvolutionCache（激活钩子会安装
-   drop-in 并写入 `WP_CACHE`）。
-5. **验证**：`curl -sI https://你的域名/ | grep -i x-feather`，期望 `HIT (d)`。
-
 ### 安全约定
 
-所有端点要求 `manage_options` 权限。给 AI 的应用密码只有管理员作用域，别无其他。
-写操作端点除整数 `limit` 外不接受任何用户输入。插件自身从不发起外部请求。
+所有端点均强制校验 `manage_options` 或 `hash_equals` 密钥匹配；`GET /settings` 永不返回明文密钥；`/purge` 严格校验同源或根相对路径且上限 100 条；`/critical-css` 经专用 CSS 清洗器拦截 `</style` 注入且封顶 64KB；插件自身严守 1A 铁律，永不发起任何对外网络请求。

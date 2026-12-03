@@ -1,8 +1,17 @@
 <?php
 /**
- * CSS optimization: minify local stylesheets into content-addressed cache
- * copies, inject font-display, defer non-critical stylesheets, inline
- * admin-provided critical CSS.
+ * CSS governance engine for modern AI-built WordPress sites:
+ *  - Safe state-machine minification + relative url() rewrite + @font-face font-display
+ *  - IN-PLACE governance of AI page-level inline <style> blocks (never hoists
+ *    <body><style> into <head>, preserving cascade & RTL overrides)
+ *  - Cross-block deduplication of repeated @font-face & @keyframes
+ *  - Mode B (pushed) / manual / automatic lightweight Critical CSS extraction
+ *    for <head> external stylesheets (incl. desktop media queries like min-width:901px)
+ *  - Low-priority async deferral (media="print" onload="this.media='<orig>'")
+ *    instead of bandwidth-stealing rel="preload" as="style"
+ *  - Conservative RUCSS pruning for WordPress core bloat packages
+ *  - Fail-open floor: never defers blocking styles without Critical CSS coverage
+ *  - Optional 380B first-paint anti-transition boot guard (no_trans_boot)
  *
  * @package FeatherCache
  */
@@ -10,215 +19,533 @@
 namespace FeatherCache\Opt;
 
 use FeatherCache\CacheStore;
+use FeatherCache\Html\HeadInjector;
+use FeatherCache\Html\HtmlContext;
+use FeatherCache\Html\SafeScanner;
 use FeatherCache\Options;
 
 defined( 'ABSPATH' ) || exit;
 
+if ( ! class_exists( '\\FeatherCache\\Html\\SafeScanner' ) ) {
+	require_once dirname( __DIR__ ) . '/Html/SafeScanner.php';
+}
+if ( ! class_exists( '\\FeatherCache\\Html\\HtmlContext' ) ) {
+	require_once dirname( __DIR__ ) . '/Html/HtmlContext.php';
+}
+if ( ! class_exists( '\\FeatherCache\\Html\\HeadInjector' ) ) {
+	require_once dirname( __DIR__ ) . '/Html/HeadInjector.php';
+}
+if ( ! class_exists( '\\FeatherCache\\Opt\\CssMinifier' ) ) {
+	require_once __DIR__ . '/CssMinifier.php';
+}
+if ( ! class_exists( '\\FeatherCache\\Opt\\CssSplitter' ) ) {
+	require_once __DIR__ . '/CssSplitter.php';
+}
+if ( ! class_exists( '\\FeatherCache\\Opt\\FontMetrics' ) ) {
+	require_once __DIR__ . '/FontMetrics.php';
+}
+
 final class Css {
 
-	public static function process( string $html, array $sett ): string {
-		// 1. Admin-provided critical CSS, inlined at the top of <head>.
-		if ( '' !== trim( (string) $sett['critical_css'] ) ) {
-			$critical = str_replace( '</style', '<\\/style', (string) $sett['critical_css'] );
-			$styleTag = '<style id="feathercache-critical">' . $critical . '</style>';
+	/** WP core/bloat stylesheet identifiers eligible for conservative RUCSS pruning. */
+	const CORE_RUCSS_NEEDLES = array(
+		'wp-block',
+		'classic-theme-styles',
+		'global-styles',
+		'block-library/style',
+		'block-library/theme',
+	);
 
-			if ( false !== stripos( $html, '<head' ) && false === stripos( $html, 'id="feathercache-critical"' ) ) {
-				$html = self::insertIntoHead( $html, $styleTag );
-			}
+	/**
+	 * Main pipeline entry point.
+	 * Backwards-compatible with 2-argument calls Css::process( $html, $sett ).
+	 */
+	public static function process( string $html, array $sett, ?HtmlContext $ctx = null, ?HeadInjector $head = null ): string {
+		$standalone = ( null === $ctx || null === $head );
+		if ( null === $ctx ) {
+			$ctx = HtmlContext::analyze( $html );
+		}
+		if ( null === $head ) {
+			$head = new HeadInjector( $ctx );
 		}
 
-		$excludes = Options::parseLines( (string) $sett['css_exclude'] );
+		$cssMinify     = ! empty( $sett['css_minify'] );
+		$cssDefer      = ! empty( $sett['css_defer'] );
+		$inlineOpt     = isset( $sett['css_inline_optimize'] ) ? ! empty( $sett['css_inline_optimize'] ) : true;
+		$autoCritical  = isset( $sett['css_auto_critical'] ) ? ! empty( $sett['css_auto_critical'] ) : true;
+		$rucssCore     = isset( $sett['css_rucss_core'] ) ? ! empty( $sett['css_rucss_core'] ) : true;
+		$fontDisplayOn = isset( $sett['css_font_display'] ) ? ! empty( $sett['css_font_display'] ) : true;
+		$noTransBoot   = isset( $sett['no_trans_boot'] ) ? ! empty( $sett['no_trans_boot'] ) : false;
+		$excludes      = Options::parseLines( (string) ( $sett['css_exclude'] ?? '' ) );
 
-		// 2. Per-stylesheet processing.
-		$html = preg_replace_callback(
-			'#<link\b[^>]*>#is',
-			function ( $m ) use ( $sett, $excludes ) {
-				return self::linkTag( $m[0], $sett, $excludes );
-			},
-			$html
-		);
-		if ( ! is_string( $html ) ) {
-			return '';
+		// 1. Resolve pre-supplied Critical CSS (Mode B per-URL pushed CSS > manual admin setting).
+		$presetCritical = '';
+		if ( method_exists( CacheStore::class, 'getCriticalCss' ) ) {
+			$pushed = CacheStore::getCriticalCss( $ctx->requestPath, $ctx->isMobile );
+			if ( is_string( $pushed ) && '' !== trim( $pushed ) ) {
+				$presetCritical = $pushed;
+			}
+		}
+		if ( '' === $presetCritical && '' !== trim( (string) ( $sett['critical_css'] ?? '' ) ) ) {
+			$presetCritical = (string) $sett['critical_css'];
+		}
+
+		$hasExternalCritical = ( '' !== trim( $presetCritical ) );
+		if ( $hasExternalCritical ) {
+			$head->appendCriticalCss( $cssMinify ? CssMinifier::minify( $presetCritical ) : $presetCritical );
+		}
+
+		$budgetLeft    = CssSplitter::DEFAULT_BUDGET - strlen( $presetCritical );
+		$seenFontFaces = array();
+		$seenKeyframes = array();
+
+		// 2. Process <link rel="stylesheet"> tags inside <head> ONLY (never inside comments/<noscript>/<script>).
+		$headSpan = SafeScanner::findElementSpan( $html, 'head' );
+		if ( null !== $headSpan ) {
+			$headInner = substr( $html, $headSpan[1], $headSpan[2] - $headSpan[1] );
+			$headInner = SafeScanner::replaceOpenTags(
+				$headInner,
+				array( 'link' ),
+				function ( string $openTag ) use (
+					$ctx,
+					$head,
+					$cssMinify,
+					$cssDefer,
+					$autoCritical,
+					$rucssCore,
+					$fontDisplayOn,
+					$excludes,
+					$hasExternalCritical,
+					&$budgetLeft,
+					&$seenFontFaces,
+					&$seenKeyframes
+				) {
+					return self::processLinkTag(
+						$openTag,
+						$ctx,
+						$head,
+						$cssMinify,
+						$cssDefer,
+						$autoCritical,
+						$rucssCore,
+						$fontDisplayOn,
+						$excludes,
+						$hasExternalCritical,
+						$budgetLeft,
+						$seenFontFaces,
+						$seenKeyframes
+					);
+				},
+				array( 'script', 'style', 'noscript', 'template', 'textarea', 'pre', 'svg' )
+			);
+
+			$html = substr( $html, 0, $headSpan[1] ) . $headInner . substr( $html, $headSpan[2] );
+		}
+
+		// 3. IN-PLACE governance of AI-built inline <style> blocks across <head> AND <body>.
+		//    RED-TEAM P0 #4: NEVER hoist <body> <style> into <head> (preserves cascade & RTL overrides!).
+		if ( $inlineOpt || $fontDisplayOn || ! empty( $ctx->fontFallbackMap ) ) {
+			$html = SafeScanner::replaceTagBlocks(
+				$html,
+				'style',
+				function ( string $openTag, string $inner, string $full ) use (
+					$ctx,
+					$cssMinify,
+					$inlineOpt,
+					$rucssCore,
+					$fontDisplayOn,
+					&$seenFontFaces,
+					&$seenKeyframes
+				) {
+					return self::processInlineStyle(
+						$openTag,
+						$inner,
+						$full,
+						$ctx,
+						$cssMinify,
+						$inlineOpt,
+						$rucssCore,
+						$fontDisplayOn,
+						$seenFontFaces,
+						$seenKeyframes
+					);
+				},
+				array( 'script', 'noscript', 'template', 'textarea', 'pre', 'svg' ),
+				false
+			);
+		}
+
+		// 4. Optional first-paint anti-transition CLS guard (<=380B, idempotent).
+		if ( $noTransBoot && ! $ctx->hasNoTransBoot ) {
+			$ctx->addCriticalCssExtra(
+				'no-trans',
+				'.ec-no-trans,.ec-no-trans *{transition:none!important;animation-duration:0s!important}'
+			);
+			$head->setBootSnippet(
+				'<script id="ec-no-trans-boot" data-ec-keep>(function(){var d=document.documentElement;d.classList.add("ec-no-trans");requestAnimationFrame(function(){requestAnimationFrame(function(){d.classList.remove("ec-no-trans")})})})();</script>'
+			);
+		}
+
+		if ( $standalone ) {
+			$html = $head->commit( $html );
 		}
 
 		return $html;
 	}
 
-	private static function linkTag( string $tag, array $sett, array $excludes ): string {
-		if ( false === stripos( $tag, 'stylesheet' ) ) {
-			return $tag;
-		}
-		// Skip already-async patterns (preload+onload, media=print swaps).
-		if ( false !== stripos( $tag, 'rel="preload' ) || false !== stripos( $tag, "rel='preload" ) ) {
+	/**
+	 * Backwards-compatible public minifier helper (delegates to state-machine CssMinifier).
+	 */
+	public static function minify( string $css ): string {
+		return CssMinifier::minify( $css );
+	}
+
+	/**
+	 * Backwards-compatible public font-display helper (delegates to fixed CssMinifier).
+	 */
+	public static function injectFontDisplay( string $css ): string {
+		return CssMinifier::injectFontDisplay( $css, 'swap', array() );
+	}
+
+	private static function processLinkTag(
+		string $tag,
+		HtmlContext $ctx,
+		HeadInjector $head,
+		bool $cssMinify,
+		bool $cssDefer,
+		bool $autoCritical,
+		bool $rucssCore,
+		bool $fontDisplayOn,
+		array $excludes,
+		bool $hasExternalCritical,
+		int &$budgetLeft,
+		array &$seenFontFaces,
+		array &$seenKeyframes
+	): string {
+		$parsed = SafeScanner::parseOpenTag( $tag );
+		if ( 'link' !== $parsed['tag'] ) {
 			return $tag;
 		}
 
-		$href = self::attr( $tag, 'href' );
-		if ( null === $href || '' === $href ) {
+		$rel = strtolower( trim( (string) ( $parsed['attrs']['rel']['value'] ?? '' ) ) );
+		if ( 'stylesheet' !== $rel ) {
+			return $tag; // Already preload / icon / canonical / etc.
+		}
+		if ( isset( $parsed['attrs']['data-ec-keep'] ) || isset( $parsed['attrs']['data-feathercache-keep'] ) ) {
 			return $tag;
 		}
 
-		$hrefLower = strtolower( $href );
+		$href = isset( $parsed['attrs']['href']['value'] ) ? trim( (string) $parsed['attrs']['href']['value'] ) : '';
+		if ( '' === $href ) {
+			return $tag;
+		}
+
+		$id    = strtolower( (string) ( $parsed['attrs']['id']['value'] ?? '' ) );
+		$media = isset( $parsed['attrs']['media']['value'] ) ? trim( (string) $parsed['attrs']['media']['value'] ) : '';
+
+		// Red-Team P2 #3: Any media other than print / speech / (max-width:0) can block Mobile or Desktop!
+		$mediaLow        = strtolower( $media );
+		$isBlockingMedia = ( '' === $mediaLow || ( 0 !== strpos( $mediaLow, 'print' ) && 0 !== strpos( $mediaLow, 'speech' ) && false === strpos( $mediaLow, 'max-width:0' ) && false === strpos( $mediaLow, 'max-width: 0' ) ) );
+
+		$hrefLower  = strtolower( $href );
 		$isExcluded = false;
 		foreach ( $excludes as $needle ) {
-			if ( '' !== $needle && false !== strpos( $hrefLower, strtolower( $needle ) ) ) {
+			if ( '' !== $needle && ( false !== strpos( $hrefLower, strtolower( $needle ) ) || ( '' !== $id && false !== strpos( $id, strtolower( $needle ) ) ) ) ) {
 				$isExcluded = true;
 				break;
 			}
 		}
 
-		$media = self::attr( $tag, 'media' );
-		$isBlockingStyle = ( null === $media || '' === $media || 0 === strcasecmp( $media, 'all' ) || 0 === stripos( $media, 'screen' ) );
+		$isGoogleFonts = ( false !== strpos( $hrefLower, 'fonts.googleapis.com' ) );
+		$isCoreBloat   = self::isCoreBloatCss( $hrefLower, $id );
 
-		// Minify + cache local files (content-addressed; mtime busts on updates).
-		$newHref = $href;
-		if ( ! empty( $sett['css_minify'] ) && preg_match( '#\.css(\?|$)#i', $href ) ) {
-			$minified = self::minifiedAssetUrl( $href );
-			if ( null !== $minified ) {
-				$newHref = $minified;
+		// Resolve local stylesheet bytes once if same-site.
+		$localPath = null;
+		$rawCss    = null;
+		$mtime     = '';
+		$urlPath   = '';
+
+		if ( ! $isGoogleFonts && preg_match( '#\.css(\?|$)#i', $href ) ) {
+			$localPath = CacheStore::urlToPath( $href );
+			if ( null !== $localPath ) {
+				$mtime = (string) @filemtime( $localPath );
+				$size  = @filesize( $localPath );
+				if ( '' !== $mtime && false !== $size && $size > 0 && $size <= 3 * 1024 * 1024 ) {
+					$content = @file_get_contents( $localPath );
+					if ( is_string( $content ) && '' !== $content ) {
+						$rawCss  = $content;
+						$urlPath = (string) parse_url( $href, PHP_URL_PATH );
+					}
+				}
 			}
 		}
 
-		$out = str_replace( $href, $newHref, $tag ); // href value is unique inside the tag.
+		// Step A: Transform local CSS bytes in memory (defer disk write until Step B chooses final URL
+		// so splitting a stylesheet NEVER writes an orphaned full .css copy to assets/).
+		$processedCss = null;
+		$newHref      = $href;
 
-		// Defer non-critical, blocking stylesheets.
-		if ( ! empty( $sett['css_defer'] ) && $isBlockingStyle && ! $isExcluded ) {
-			$attrs = self::attrsExcept( $tag, array( 'rel', 'as', 'onload', 'href' ) );
-			$deferred = '<link rel="preload" as="style" href="' . esc_attr( html_entity_decode( $newHref, ENT_QUOTES ) ) . '" '
-				. 'onload="this.onload=null;this.rel=\'stylesheet\'"' . ( '' !== $attrs ? ' ' . $attrs : '' ) . '>';
-			$noscript = '<noscript>' . str_replace( $href, $newHref, $tag ) . '</noscript>';
-			return $deferred . $noscript;
+		if ( null !== $rawCss && ( $cssMinify || $fontDisplayOn || ( $rucssCore && $isCoreBloat ) || ( $cssDefer && $autoCritical ) ) ) {
+			$work = CssMinifier::rewriteUrls( $rawCss, $urlPath );
+			if ( $fontDisplayOn ) {
+				$work = CssMinifier::injectFontDisplay( $work, 'swap', $ctx->heroOptionalFamilies );
+			}
+			if ( ! empty( $ctx->fontFallbackMap ) ) {
+				$work = FontMetrics::appendFallbackToFontFamily( $work, $ctx->fontFallbackMap );
+			}
+			if ( $cssMinify ) {
+				$min = CssMinifier::minify( $work );
+				if ( '' !== $min ) {
+					$work = $min;
+				}
+			}
+			if ( $rucssCore && $isCoreBloat ) {
+				$work = CssSplitter::pruneCoreCss( $work, $ctx );
+			}
+			$processedCss = $work;
 		}
 
-		return $out;
+		// Lazily materialize full content-addressed CSS asset ONLY when an external <link> needs it.
+		$materializeFull = static function () use ( &$newHref, $href, $mtime, $processedCss, $cssMinify, $fontDisplayOn, $rucssCore, $isCoreBloat, $ctx ): string {
+			if ( null !== $processedCss && '' !== $processedCss
+				&& ( $cssMinify || $fontDisplayOn || ( $rucssCore && $isCoreBloat ) || ! empty( $ctx->fontFallbackMap ) )
+			) {
+				$seed      = $href . '|full|' . $mtime . '|' . hash( 'sha256', $processedCss );
+				$cachedUrl = self::storeCssAsset( $seed, $processedCss );
+				if ( null !== $cachedUrl ) {
+					$newHref = $cachedUrl;
+				}
+			}
+			return $newHref;
+		};
+
+		// Step B: Deferral decision (NEVER blindly defer without Critical CSS coverage!).
+		if ( $cssDefer && $isBlockingMedia && ! $isExcluded ) {
+			$targetMedia = '' !== $media ? $media : 'all';
+
+			// Case 1: Google Fonts stylesheet — always safe to low-priority defer (fallback fonts paint immediately).
+			if ( $isGoogleFonts ) {
+				return self::buildLowPriorityDeferredLink( $parsed, $href, $targetMedia );
+			}
+
+			// Case 2: Mode B pushed Critical CSS or admin manual Critical CSS covers the page.
+			if ( $hasExternalCritical ) {
+				return self::buildLowPriorityDeferredLink( $parsed, $materializeFull(), $targetMedia );
+			}
+
+			// Case 3: Automatic lightweight Critical/Non-Critical split on local stylesheets.
+			if ( $autoCritical && null !== $processedCss && $budgetLeft > 512 ) {
+				// Wrap media-restricted stylesheets (e.g. media="(min-width:901px)") in @media inside Critical CSS
+				// so desktop-only critical rules never bleed into mobile!
+				$cssToSplit    = $processedCss;
+				$isCustomMedia = ( '' !== $mediaLow && 'all' !== $mediaLow && 'screen' !== $mediaLow );
+
+				// Small non-bloat local stylesheets (<=6KB, or <=10KB RTL stylesheet on RTL pages)
+				// cost less than ~1.5KB compressed; deferring them via media="print" wastes a round-trip
+				// and triggers a 200-400ms full-DOM Style & Layout recalc when flipping to media="all".
+				$isRtlSheet    = $ctx->isRtl && ( false !== strpos( $hrefLower, 'rtl' ) || false !== strpos( $id, 'rtl' ) );
+				$wholeInlineCap = $isRtlSheet ? 10240 : 6144;
+				if ( ! $isCoreBloat && strlen( $cssToSplit ) <= $wholeInlineCap ) {
+					$wholeDedup = CssMinifier::dedupeRules( $cssToSplit, $seenFontFaces, $seenKeyframes );
+					$wholeWrap  = $isCustomMedia ? ( '@media ' . $media . '{' . $wholeDedup . '}' ) : $wholeDedup;
+					if ( '' === trim( $wholeDedup ) ) {
+						return '';
+					}
+					if ( strlen( $wholeWrap ) <= $budgetLeft ) {
+						$budgetLeft -= strlen( $wholeWrap );
+						$safeWhole   = str_ireplace( '</style', '<\\/style', $wholeWrap );
+						return '<style data-ec-crit="1">' . $safeWhole . '</style>';
+					}
+				}
+
+				$split = CssSplitter::splitStylesheet( $cssToSplit, $ctx, $budgetLeft );
+				if ( $split['ok'] ) {
+					$critChunk    = CssMinifier::dedupeRules( $split['critical'], $seenFontFaces, $seenKeyframes );
+					$nonCritChunk = $split['non_critical'];
+
+					if ( '' !== trim( $critChunk ) ) {
+						// If the leftover non-critical tail is tiny (<=3KB) and fits budget, fold it in-place
+						// rather than creating a tiny external media="print" link that causes a late layout reflow.
+						if ( ! $isCoreBloat && '' !== trim( $nonCritChunk ) && strlen( $nonCritChunk ) <= 3072 ) {
+							$merged = $critChunk . $nonCritChunk;
+							$wrappedMerged = $isCustomMedia ? ( '@media ' . $media . '{' . $merged . '}' ) : $merged;
+							if ( strlen( $wrappedMerged ) <= $budgetLeft ) {
+								$budgetLeft -= strlen( $wrappedMerged );
+								$safeInline  = str_ireplace( '</style', '<\\/style', $wrappedMerged );
+								return '<style data-ec-crit="1">' . $safeInline . '</style>';
+							}
+						}
+
+						$inlined = $isCustomMedia ? ( '@media ' . $media . '{' . $critChunk . '}' ) : $critChunk;
+						if ( strlen( $inlined ) <= $budgetLeft ) {
+							$budgetLeft -= strlen( $inlined );
+							$safeInline  = str_ireplace( '</style', '<\\/style', $inlined );
+							$critTag     = '<style data-ec-crit="1">' . $safeInline . '</style>';
+
+							// If nothing left for non-critical, in-place inline replaced the entire stylesheet!
+							if ( '' === trim( $nonCritChunk ) ) {
+								return $critTag;
+							}
+
+							$ncUrl = self::storeCssAsset( $href . '|nc|' . $mtime . '|' . hash( 'sha256', $nonCritChunk ), $nonCritChunk );
+							if ( null !== $ncUrl ) {
+								// Emit Critical <style> IN-PLACE right before its deferred non-critical <link>
+								// so cascade order against ALL earlier/later <head> & <body> <style> is mathematically invariant!
+								return $critTag . self::buildLowPriorityDeferredLink( $parsed, $ncUrl, $targetMedia );
+							}
+						}
+					} elseif ( '' === trim( $nonCritChunk ) ) {
+						return ''; // 100% pruned empty core bloat stylesheet.
+					} else {
+						// Zero critical rules matched ATF (e.g. footer/below-fold-only plugin CSS) -> safe to defer!
+						return self::buildLowPriorityDeferredLink( $parsed, $materializeFull(), $targetMedia );
+					}
+				}
+			}
+		}
+
+		// Fail-open / non-deferred: keep synchronous <link>, pointing to minified copy if produced.
+		$finalHref = $materializeFull();
+		if ( $finalHref !== $href ) {
+			$parsed['attrs']['href'] = array(
+				'name'  => 'href',
+				'value' => $finalHref,
+			);
+			return SafeScanner::buildOpenTag( $parsed );
+		}
+
+		return $tag;
 	}
 
 	/**
-	 * Minify a local CSS file and store a hashed copy. Returns null to keep
-	 * the original URL on any failure (unreadable, external, write error).
+	 * Build a LOW-PRIORITY deferred stylesheet link (media="print" onload="this.media='<orig>'")
+	 * plus <noscript> fallback. Never uses rel="preload" as="style" so it never
+	 * competes with the LCP hero image on Slow 4G.
 	 */
-	private static function minifiedAssetUrl( string $url ): ?string {
-		$decoded = html_entity_decode( $url, ENT_QUOTES );
-		$path    = CacheStore::urlToPath( $decoded );
-		if ( null === $path ) {
+	private static function buildLowPriorityDeferredLink( array $parsed, string $href, string $targetMedia ): string {
+		$targetMediaJs = str_replace( array( '\\', "'" ), array( '\\\\', "\\'" ), $targetMedia );
+
+		$deferredAttrs = $parsed;
+		$deferredAttrs['attrs']['rel']   = array( 'name' => 'rel', 'value' => 'stylesheet' );
+		$deferredAttrs['attrs']['href']  = array( 'name' => 'href', 'value' => $href );
+		$deferredAttrs['attrs']['media'] = array( 'name' => 'media', 'value' => 'print' );
+		$deferredAttrs['attrs']['onload'] = array(
+			'name'  => 'onload',
+			'value' => "this.onload=null;this.media='" . $targetMediaJs . "'",
+		);
+		$deferredAttrs['attrs']['fetchpriority'] = array( 'name' => 'fetchpriority', 'value' => 'low' );
+
+		$fallbackAttrs = $parsed;
+		$fallbackAttrs['attrs']['rel']  = array( 'name' => 'rel', 'value' => 'stylesheet' );
+		$fallbackAttrs['attrs']['href'] = array( 'name' => 'href', 'value' => $href );
+		unset( $fallbackAttrs['attrs']['id'], $fallbackAttrs['attrs']['onload'], $fallbackAttrs['attrs']['fetchpriority'] );
+		if ( 'all' === strtolower( $targetMedia ) ) {
+			unset( $fallbackAttrs['attrs']['media'] );
+		} else {
+			$fallbackAttrs['attrs']['media'] = array( 'name' => 'media', 'value' => $targetMedia );
+		}
+
+		return SafeScanner::buildOpenTag( $deferredAttrs )
+			. '<noscript>' . SafeScanner::buildOpenTag( $fallbackAttrs ) . '</noscript>';
+	}
+
+	/**
+	 * Optimize an inline <style> block IN-PLACE (never changes DOM cascade order).
+	 */
+	private static function processInlineStyle(
+		string $openTag,
+		string $inner,
+		string $full,
+		HtmlContext $ctx,
+		bool $cssMinify,
+		bool $inlineOpt,
+		bool $rucssCore,
+		bool $fontDisplayOn,
+		array &$seenFontFaces,
+		array &$seenKeyframes
+	): string {
+		$parsed = SafeScanner::parseOpenTag( $openTag );
+		if ( isset( $parsed['attrs']['data-ec-keep'] ) || isset( $parsed['attrs']['data-feathercache-keep'] ) || isset( $parsed['attrs']['data-ec-crit'] ) ) {
+			return $full;
+		}
+		$id = strtolower( (string) ( $parsed['attrs']['id']['value'] ?? '' ) );
+		if ( 'ec-critical' === $id || 'feathercache-critical' === $id ) {
+			return $full;
+		}
+
+		$type = strtolower( trim( (string) ( $parsed['attrs']['type']['value'] ?? '' ) ) );
+		if ( '' !== $type && 'text/css' !== $type ) {
+			return $full;
+		}
+
+		if ( '' === trim( $inner ) ) {
+			return $full;
+		}
+
+		$work = $inner;
+
+		if ( $fontDisplayOn ) {
+			$work = CssMinifier::injectFontDisplay( $work, 'swap', $ctx->heroOptionalFamilies );
+		}
+		if ( ! empty( $ctx->fontFallbackMap ) ) {
+			$work = FontMetrics::appendFallbackToFontFamily( $work, $ctx->fontFallbackMap );
+		}
+		if ( $inlineOpt && $cssMinify ) {
+			$min = CssMinifier::minify( $work );
+			if ( '' !== $min ) {
+				$work = $min;
+			}
+		}
+		if ( $inlineOpt ) {
+			$work = CssMinifier::dedupeRules( $work, $seenFontFaces, $seenKeyframes );
+		}
+		if ( $rucssCore && ( 'global-styles-inline-css' === $id || 'classic-theme-styles-inline-css' === $id || 'wp-block-library-inline-css' === $id ) ) {
+			$work = CssSplitter::pruneCoreCss( $work, $ctx );
+		}
+
+		$work = trim( $work );
+		if ( '' === $work ) {
+			return ''; // Fully deduplicated/pruned empty style tag.
+		}
+
+		return $openTag . $work . '</style>';
+	}
+
+	private static function isCoreBloatCss( string $hrefLower, string $id ): bool {
+		foreach ( self::CORE_RUCSS_NEEDLES as $needle ) {
+			if ( false !== strpos( $hrefLower, $needle ) || ( '' !== $id && false !== strpos( $id, $needle ) ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Store a content-addressed CSS asset cleanly using v2.0 CacheStore::putAsset( $filename, $content )
+	 * with backwards-compatible fallback if tested against v1.3.3 CacheStore stubs.
+	 */
+	private static function storeCssAsset( string $cacheKeySeed, string $content ): ?string {
+		$hash     = hash( 'sha256', $cacheKeySeed );
+		$filename = $hash . '.css';
+
+		// v2.0 contract: CacheStore::putAsset( string $filename, string $content ): ?string
+		if ( method_exists( CacheStore::class, 'assetPath' ) && method_exists( CacheStore::class, 'assetUrl' ) ) {
+			$path = CacheStore::assetPath( $filename );
+			if ( file_exists( $path ) ) {
+				return CacheStore::assetUrl( $filename );
+			}
+			return CacheStore::putAsset( $filename, $content );
+		}
+
+		// Legacy v1.3.3 4-argument signature fallback (only hit before CacheStore is upgraded).
+		try {
+			$ref = new \ReflectionMethod( CacheStore::class, 'putAsset' );
+			if ( $ref->getNumberOfParameters() >= 4 ) {
+				return CacheStore::putAsset( $cacheKeySeed, 'css', $content, '1' );
+			}
+			return CacheStore::putAsset( $filename, $content );
+		} catch ( \Throwable $e ) {
 			return null;
 		}
-
-		$mtime = (string) @filemtime( $path );
-		if ( '' === $mtime ) {
-			return null;
-		}
-
-		$raw = @file_get_contents( $path );
-		if ( false === $raw || '' === $raw || strlen( $raw ) > 3 * 1024 * 1024 ) {
-			return null; // Empty or >3MB — skip.
-		}
-
-		$min = self::minify( $raw );
-		if ( '' === $min || strlen( $min ) >= strlen( $raw ) ) {
-			$min = $raw; // Minification gained nothing — keep original bytes.
-		}
-
-		$min = self::injectFontDisplay( $min );
-
-		$newUrl = CacheStore::putAsset( $decoded, 'css', $min, $mtime );
-		return null !== $newUrl ? $newUrl : null;
-	}
-
-	/**
-	 * Safe regex minifier: quoted strings are protected before collapsing,
-	 * url()/data URIs never get mangled, and any regex failure returns ''.
-	 */
-	public static function minify( string $css ): string {
-		$strings = array();
-
-		$css = preg_replace_callback(
-			'#(["\'])(?:(?!\1).)*\1#s',
-			function ( $m ) use ( &$strings ) {
-				$key            = "\x01" . count( $strings ) . "\x01";
-				$strings[ $key ] = $m[0];
-				return $key;
-			},
-			$css
-		);
-		if ( ! is_string( $css ) ) {
-			return '';
-		}
-
-		$css = preg_replace( '#/\*(?!!).*?\*/#s', '', $css ); // Keep /*!...*/ license comments.
-		if ( ! is_string( $css ) ) {
-			return '';
-		}
-
-		$steps = array(
-			'#\s+#'                => ' ',
-			'#\s*([{}:;,>~+])\s*#' => '$1',
-			'#;}#'                 => '}',
-		);
-		foreach ( $steps as $pattern => $replacement ) {
-			$css = preg_replace( $pattern, $replacement, $css );
-			if ( ! is_string( $css ) ) {
-				return '';
-			}
-		}
-
-		$css = trim( $css );
-		if ( $strings ) {
-			$css = strtr( $css, $strings );
-		}
-		return $css;
-	}
-
-	/**
-	 * Add font-display:swap to @font-face blocks lacking it (web font FOIT fix).
-	 */
-	public static function injectFontDisplay( string $css ): string {
-		$out = preg_replace_callback(
-			'#@font-face\s*{[^}]*}#is',
-			function ( $m ) {
-				$block = $m[0];
-				if ( false === stripos( $block, 'font-display' ) ) {
-					$block = preg_replace( '#\}$#', 'font-display:swap;}', rtrim( $block ) );
-				}
-				return is_string( $block ) ? $block : $m[0];
-			},
-			$css
-		);
-		return is_string( $out ) ? $out : $css;
-	}
-
-	private static function insertIntoHead( string $html, string $snippet ): string {
-		$pos = stripos( $html, '<head' );
-		if ( false === $pos ) {
-			return $html;
-		}
-		$close = strpos( $html, '>', $pos );
-		if ( false === $close ) {
-			return $html;
-		}
-		return substr( $html, 0, $close + 1 ) . $snippet . substr( $html, $close + 1 );
-	}
-
-	private static function attr( string $tag, string $name ): ?string {
-		if ( preg_match( '#(?<![\w-])' . $name . '=["\']([^"\']*)["\']#i', $tag, $m ) ) {
-			return $m[1];
-		}
-		return null;
-	}
-
-	/**
-	 * Rebuild a tag keeping all attributes except the listed ones.
-	 */
-	private static function attrsExcept( string $tag, array $without ): string {
-		$attrs = '';
-		if ( preg_match_all( '#(?<![\w-])([a-zA-Z-]+)=(["\'])(.*?)\2#s', $tag, $matches, PREG_SET_ORDER ) ) {
-			foreach ( $matches as $m ) {
-				if ( in_array( strtolower( $m[1] ), $without, true ) ) {
-					continue;
-				}
-				$attrs .= strtolower( $m[1] ) . '="' . esc_attr( wp_specialchars_decode( $m[3], ENT_QUOTES ) ) . '" ';
-			}
-		}
-		return trim( $attrs );
 	}
 }

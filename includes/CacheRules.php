@@ -1,7 +1,10 @@
 <?php
 /**
- * Cacheability rules (request side runs in full WP context;
- * response side checks status/headers inside the output buffer callback).
+ * Request & response eligibility rules.
+ *
+ * Splits frontend HTML optimization eligibility (isOptimizableRequest, decoupled
+ * from page_cache=0) from full-page cache storage eligibility (isCacheableRequest
+ * + isCacheableResponse).
  *
  * @package FeatherCache
  */
@@ -13,16 +16,15 @@ defined( 'ABSPATH' ) || exit;
 final class CacheRules {
 
 	/**
-	 * Presence of any of these cookies disables the page cache for the
-	 * request (logged-in users, commenters, carts, post passwords).
+	 * Backwards-compatible regex constant for logged-in / editor cookies.
 	 */
-	const COOKIE_SKIP = '/^(wordpress_[0-9a-f]{32}|wordpress_logged_in_|wordpress_sec_|wp-postpass_|comment_author_|woocommerce_items_in_cart|woocommerce_cart_hash|wp_woocommerce_session_)/';
+	const COOKIE_SKIP = '/^(wordpress_[0-9a-f]{32}|wordpress_logged_in_|wordpress_sec_|wp-postpass_|comment_author_|edd_items_in_cart|yith_wcwl_session_|elementor_preview|trp_edit_translation)/';
 
-	public static function isCacheableRequest( array $sett ): bool {
-		if ( empty( $sett['page_cache'] ) ) {
-			return false;
-		}
-
+	/**
+	 * Decide whether the front-end HTML optimization pipeline (CSS/JS/Images/Fonts/A11y)
+	 * should buffer and optimize this request. Deliberately does NOT require page_cache=1.
+	 */
+	public static function isOptimizableRequest( array $sett ): bool {
 		if ( defined( 'WP_CLI' ) || defined( 'DOING_CRON' ) || defined( 'DOING_AJAX' )
 			|| defined( 'REST_REQUEST' ) || defined( 'XMLRPC_REQUEST' ) || defined( 'WP_IMPORTING' ) ) {
 			return false;
@@ -37,72 +39,73 @@ final class CacheRules {
 			return false;
 		}
 
-		$uri = isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '';
-		if ( '' === $uri || '/' !== $uri[0] ) {
+		$parsed = KeyNormalizer::parseRequestUri( isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '' );
+		if ( null === $parsed ) {
 			return false;
 		}
 
-		$parts = wp_parse_url( $uri );
-		$path  = isset( $parts['path'] ) ? (string) $parts['path'] : '/';
-		$query = isset( $parts['query'] ) ? (string) $parts['query'] : '';
-
-		// Never touch the admin area, login, REST, feeds, sitemaps, cron.
-		foreach ( array( '/wp-admin', '/wp-login.php', '/wp-json', '/xmlrpc.php', '/wp-cron.php', '/wp-sitemap', '/feed' ) as $needle ) {
-			if ( false !== stripos( $path, $needle ) ) {
-				return false;
-			}
-		}
-		foreach ( array( 'feed', 'sitemap', 'preview', 'download_file' ) as $needle ) {
-			if ( 0 === stripos( $query, $needle . '=' ) || preg_match( '/(^|&)' . $needle . '=/i', $query ) ) {
-				return false;
-			}
-		}
-
-		// Static-looking paths are never page-cached.
-		if ( preg_match( '#\.[a-z0-9]{1,8}$#i', $path ) && ! preg_match( '#\.(php|html?)$#i', $path ) ) {
+		if ( KeyNormalizer::isHardExcludedPath( $parsed['path'], $parsed['query'] ) ) {
 			return false;
 		}
 
-		// User cookies → dynamic.
+		// Do not transform HTML for logged-in editors or page-builder / TranslatePress preview sessions.
 		if ( ! empty( $_COOKIE ) && is_array( $_COOKIE ) ) {
-			foreach ( array_keys( $_COOKIE ) as $cookie ) {
-				if ( is_string( $cookie ) && preg_match( self::COOKIE_SKIP, $cookie ) ) {
+			foreach ( array_keys( $_COOKIE ) as $name ) {
+				if ( is_string( $name ) && 1 === preg_match( '/^(wordpress_[0-9a-f]{32}$|wordpress_logged_in_|wordpress_sec_|elementor_preview|trp_edit_translation)/', $name ) ) {
 					return false;
 				}
 			}
 		}
 
-		// Query string policy: drop tracking params; anything not whitelisted
-		// makes the URL dynamic (uncached) — the safe default.
-		parse_str( $query, $params );
-		foreach ( array_keys( $params ) as $k ) {
-			if ( is_string( $k ) && preg_match( CacheKey::IGNORED_PARAMS, $k ) ) {
-				continue;
-			}
-			if ( ! in_array( (string) $k, Options::parseLines( (string) ( $sett['query_whitelist'] ?? '' ) ), true ) ) {
-				return false;
-			}
-		}
-
-		// User-defined exclusions: "#...#" is a regex, otherwise prefix match.
-		foreach ( Options::parseLines( (string) ( $sett['exclude_urls'] ?? '' ) ) as $ex ) {
-			if ( '' === $ex ) {
-				continue;
-			}
-			if ( '#' === substr( $ex, 0, 1 ) ) {
-				if ( @preg_match( $ex, $path ) ) { // phpcs:ignore
-					return false;
-				}
-			} elseif ( 0 === strpos( $path, $ex ) ) {
-				return false;
-			}
+		$excludes = Options::parseLines( (string) ( $sett['exclude_urls'] ?? '' ) );
+		if ( KeyNormalizer::isPathExcluded( $parsed['path'], $excludes ) ) {
+			return false;
 		}
 
 		return true;
 	}
 
 	/**
-	 * Decide whether the rendered response may be stored.
+	 * Decide whether this request is eligible to read/write the full-page cache.
+	 */
+	public static function isCacheableRequest( array $sett ): bool {
+		if ( empty( $sett['page_cache'] ) ) {
+			return false;
+		}
+
+		if ( ! self::isOptimizableRequest( $sett ) ) {
+			return false;
+		}
+
+		// Validate HTTP_HOST strictly (rejects malformed Host headers that could poison keys).
+		$rawHost = isset( $_SERVER['HTTP_HOST'] ) && '' !== trim( (string) $_SERVER['HTTP_HOST'] )
+			? (string) $_SERVER['HTTP_HOST']
+			: (string) wp_parse_url( home_url(), PHP_URL_HOST );
+		if ( null === KeyNormalizer::normalizeHost( $rawHost ) ) {
+			return false;
+		}
+
+		// Bypass cookies (value-aware WooCommerce cart check + user-defined prefixes).
+		$extraCookies = Options::parseLines( (string) ( $sett['cookie_exclude'] ?? '' ) );
+		if ( ! empty( $_COOKIE ) && is_array( $_COOKIE ) && KeyNormalizer::hasBypassCookie( $_COOKIE, $extraCookies ) ) {
+			return false;
+		}
+
+		// Query string policy: strip 2026 ignored params; non-whitelisted params stay dynamic.
+		$parsed    = KeyNormalizer::parseRequestUri( isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '' );
+		$whitelist = Options::parseLines( (string) ( $sett['query_whitelist'] ?? '' ) );
+		$ignored   = Options::parseLines( (string) ( $sett['query_ignore'] ?? Options::defaultIgnoredParams() ) );
+		if ( null === $parsed || null === KeyNormalizer::normalizeQuery( $parsed['query'], $whitelist, $ignored ) ) {
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Decide whether the rendered HTTP response may be stored in public page cache.
+	 * Strictly blocks PHPSESSID / cart / auth Set-Cookie and private/no-store headers
+	 * to prevent cross-visitor session or nonce leakage.
 	 */
 	public static function isCacheableResponse( int $status ): bool {
 		if ( 200 !== $status ) {
@@ -119,14 +122,19 @@ final class CacheRules {
 				return false;
 			}
 
+			if ( 0 === strpos( $lower, 'cache-control:' ) ) {
+				if ( false !== strpos( $lower, 'no-store' ) || false !== strpos( $lower, 'private' ) ) {
+					return false;
+				}
+			}
+
 			if ( 0 === strpos( $lower, 'set-cookie:' ) ) {
-				$pair  = trim( substr( $header, 11 ) );
-				$eq    = strpos( $pair, '=' );
-				$name  = false === $eq ? $pair : substr( $pair, 0, $eq );
-				// WooCommerce/TranslatePress set marketing cookies and some
-				// plugins open PHP sessions (e.g. CF7 lead tracking) on normal
-				// page loads without affecting output — safe to cache through.
-				if ( ! preg_match( '/^(trp_language|wp_woocommerce_|woocommerce_|wordpress_test_cookie|phpsessid)/i', $name ) ) {
+				$pair = trim( substr( $header, 11 ) );
+				$eq   = strpos( $pair, '=' );
+				$name = false === $eq ? $pair : trim( substr( $pair, 0, $eq ) );
+				// ONLY purely stateless language/test cookies are safe to cache through.
+				// PHPSESSID, woocommerce_cart_hash, auth cookies MUST NOT enter public cache.
+				if ( 1 !== preg_match( '/^(trp_language|wp-wpml_current_language|pll_language|wordpress_test_cookie)$/i', $name ) ) {
 					return false;
 				}
 			}
