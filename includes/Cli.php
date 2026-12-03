@@ -106,6 +106,17 @@ final class Cli {
 				\WP_CLI::success( 'Runtime config & drop-in refreshed.' );
 				break;
 
+			case 'check-update':
+				$u = Updater::forceCheck();
+				if ( ! $u['ok'] ) {
+					\WP_CLI::warning( 'Could not reach GitHub Releases API (current v' . $u['current'] . ').' );
+				} elseif ( $u['update_available'] ) {
+					\WP_CLI::success( 'Update available: v' . $u['current'] . ' -> v' . $u['latest'] . ' (' . $u['url'] . '). Run: wp plugin update feathercache' );
+				} else {
+					\WP_CLI::success( 'EvolutionCache is up to date (v' . $u['current'] . ', latest GitHub release v' . $u['latest'] . ').' );
+				}
+				break;
+
 			case 'status':
 			default:
 				$s     = Options::all();

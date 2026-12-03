@@ -3,6 +3,28 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.0.1] - 2026-12-04
+
+### Added / 新增
+- **Native GitHub Releases Auto-Updater (`includes/Updater.php`)**:
+  - Hooks into WordPress native `pre_set_site_transient_update_plugins`, `plugins_api`,
+    `upgrader_source_selection`, and `upgrader_process_complete` (runs ONLY in wp-admin /
+    WP-Cron / WP-CLI — zero frontend requests, zero telemetry, strict HTTPS + GitHub host/repo
+    allowlist, `Update URI: https://github.com/evolution301/EvolutionCache` header prevents
+    wordpress.org slug collision).
+  - Populates both `response` (new release) and `no_update` (current) so WordPress 5.5+'s native
+    **"Enable auto-updates"** toggle is always available on `wp-admin/plugins.php`.
+  - Normalizes extracted folder name to `feathercache/` on fallback zipballs and automatically
+    invalidates plugin OPcache, refreshes `advanced-cache.php` + `config.json`, and flushes
+    cached pages right after upgrade completes.
+  - Added **GitHub 自动更新通道** card in Admin UI (Overview tab) with 1-click **"立即检查更新"**
+    and **"开启/关闭 WP 自动更新"** controls, `github_updates` toggle, `wp evolutioncache check-update`
+    CLI command, and `update` telemetry in `GET /wp-json/evolutioncache/v1/status`.
+- **Automated Release Workflow (`.github/workflows/release.yml`)**:
+  - Pushing any `v*` tag verifies `FEATHERCACHE_VERSION` matches the tag, runs all lint/security/Phase A/Phase B tests,
+    builds the clean WordPress-installable `evolutioncache.zip` (`feathercache/` root) + SHA-256 checksum,
+    and publishes a GitHub Release automatically so connected WordPress sites receive the update immediately.
+
 ## [2.0.0] - 2026-12-03
 
 Major architectural upgrade engineered for **modern AI-built WordPress sites** to reach

@@ -74,6 +74,7 @@ delete_option( 'feathercache_activated_at' );
 delete_transient( 'feathercache_comment_flush' );
 delete_transient( 'feathercache_install_error' );
 delete_transient( 'feathercache_install_backoff' );
+delete_site_transient( 'feathercache_github_release' );
 
 /* 4. Cron hooks. */
 wp_clear_scheduled_hook( 'feathercache_warmer_tick' );

@@ -104,6 +104,7 @@ includes/
   ServerBridge.php        Hostinger/LiteSpeed X-LiteSpeed-* response-header synergy + WP purge actions
   Warmer.php              Cursor-resumable, SSRF-hardened, CDATA+hreflang multilingual async warmer
   Rest.php                7 AI REST endpoints (/wp-json/evolutioncache/v1/*)
+  Updater.php             Native WP GitHub Releases auto-updater (admin/cron/CLI only; zero frontend calls)
   Admin.php, Cli.php      4-tab Bento Admin UI (includes/Assets/admin.{css,js}) + toolbar dropdown + WP-CLI
   Assets/
     admin.css, admin.js   CSP-safe, RTL-native, WCAG AA Admin UI assets (enqueued only on plugin page)
@@ -125,7 +126,7 @@ includes/
     Sections.php          Safe below-fold <section> content-visibility:auto + anchor fix + optional Speculation Rules
     A11y.php              WCAG 2.5.3 decoded slug aria-labels, empty icon links, decorative SVG, rel=noopener
 tests/
-  run-tests.php           Phase A portable unit, pipeline & Admin UI harness (189 assertions, zero DB/web server)
+  run-tests.php           Phase A portable unit, pipeline & Admin UI harness (199 assertions, zero DB/web server)
   serve-test.php          Phase B real-HTTP drop-in E2E verifier (23 assertions via ephemeral php -S)
   wp-stubs.php            Minimal WP stubs for standalone PHP 7.4–8.4 testing
 ```
@@ -140,7 +141,7 @@ tests/
    dashboard actions use POST forms).
 4. **SSRF**: the warmer and SWR revalidator only request the site's own host, ports
    80/443, no redirects, and reject private/loopback IPs.
-5. **No eval / no SQL / no telemetry / no external requests** — keep it that way (1A rule).
+5. **No eval / no SQL / no telemetry / no frontend external requests** — keep it that way (only `Updater.php` checks GitHub Releases strictly in wp-admin/WP-Cron/WP-CLI with zero telemetry and strict HTTPS GitHub allowlist, disableable via `github_updates=0`).
 6. The drop-in `advanced-cache.php` (and `includes/KeyNormalizer.php`) must never call
    WordPress functions and `wp-content/advanced-cache.php` must remain single-file self-contained.
 7. Bump `FEATHERCACHE_VERSION` and `Plugin::upgrade()` together when changing
@@ -149,7 +150,7 @@ tests/
 ## 7. Local development / 本地开发
 
 ```bash
-php tests/run-tests.php   # Phase A: 189 assertions, no DB or web server needed
+php tests/run-tests.php   # Phase A: 199 assertions, no DB or web server needed
 php tests/serve-test.php  # Phase B: 23 real-HTTP drop-in assertions (ephemeral php -S)
 php -l <file>             # lint any file (CI runs across PHP 7.4 / 8.2 / 8.4)
 ```

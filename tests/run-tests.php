@@ -62,6 +62,7 @@ require_once FEATHERCACHE_DIR . 'includes/HtmlPipeline.php';
 require_once FEATHERCACHE_DIR . 'includes/PurgeHooks.php';
 require_once FEATHERCACHE_DIR . 'includes/Warmer.php';
 require_once FEATHERCACHE_DIR . 'includes/Rest.php';
+require_once FEATHERCACHE_DIR . 'includes/Updater.php';
 require_once FEATHERCACHE_DIR . 'includes/Admin.php';
 
 $pass = 0;
@@ -143,7 +144,7 @@ file_put_contents(
 /* ================================================================== */
 
 $defs = \FeatherCache\Options::defaults();
-check( 'options: version is 2.0.0', '2.0.0' === FEATHERCACHE_VERSION );
+check( 'options: version is 2.0.1', '2.0.1' === FEATHERCACHE_VERSION );
 check( 'options: default js_delay_timeout is 12000', 12000 === (int) $defs['js_delay_timeout'] );
 check( 'options: default cache_swr is 86400', 86400 === (int) $defs['cache_swr'] );
 check( 'options: default purge_mode is smart', 'smart' === $defs['purge_mode'] );
@@ -974,6 +975,72 @@ check( 'review/admin: renderFrontendToast() renders once and consumes user trans
 
 $advSrc = (string) file_get_contents( FEATHERCACHE_DIR . 'advanced-cache.php' );
 check( 'review/dropin: preserves raw language cookie case & gates loopbackEligible before lock', false !== strpos( $advSrc, '$rawLangCookieVal' ) && false !== strpos( $advSrc, '$loopbackEligible' ) );
+
+/* ================================================================== */
+/* 8. GitHub Releases Updater & Native Auto-Update Integration         */
+/* ================================================================== */
+
+check( 'updater: allows official GitHub release asset HTTPS URL', \FeatherCache\Updater::isAllowedPackageUrl( 'https://github.com/evolution301/EvolutionCache/releases/download/v2.0.2/evolutioncache.zip' ) );
+check( 'updater: allows objects.githubusercontent.com asset redirect', \FeatherCache\Updater::isAllowedPackageUrl( 'https://objects.githubusercontent.com/github-production-release-asset-123/file' ) );
+check( 'updater: blocks non-GitHub, HTTP, and foreign repo URLs', ! \FeatherCache\Updater::isAllowedPackageUrl( 'https://evil.example.com/evolutioncache.zip' ) && ! \FeatherCache\Updater::isAllowedPackageUrl( 'http://github.com/evolution301/EvolutionCache/releases/download/v2.0.2/evolutioncache.zip' ) && ! \FeatherCache\Updater::isAllowedPackageUrl( 'https://github.com/attacker/EvolutionCache/releases/download/v2.0.2/evolutioncache.zip' ) );
+
+$parsedRel = \FeatherCache\Updater::parseReleasePayload(
+	array(
+		'tag_name'     => 'v2.9.0',
+		'draft'        => false,
+		'prerelease'   => false,
+		'html_url'     => 'https://github.com/evolution301/EvolutionCache/releases/tag/v2.9.0',
+		'published_at' => '2026-12-04T00:00:00Z',
+		'body'         => "## Highlights\n- Faster LCP\n- <script>alert(1)</script>",
+		'zipball_url'  => 'https://api.github.com/repos/evolution301/EvolutionCache/zipball/v2.9.0',
+		'assets'       => array(
+			array(
+				'name'                 => 'evolutioncache.zip.sha256',
+				'browser_download_url' => 'https://github.com/evolution301/EvolutionCache/releases/download/v2.9.0/evolutioncache.zip.sha256',
+			),
+			array(
+				'name'                 => 'evolutioncache.zip',
+				'browser_download_url' => 'https://github.com/evolution301/EvolutionCache/releases/download/v2.9.0/evolutioncache.zip',
+			),
+		),
+	)
+);
+check( 'updater: parseReleasePayload strips v prefix & prefers evolutioncache.zip asset', is_array( $parsedRel ) && '2.9.0' === $parsedRel['version'] && false !== strpos( $parsedRel['package'], '/evolutioncache.zip' ) );
+check( 'updater: parseReleasePayload skips drafts & prereleases', null === \FeatherCache\Updater::parseReleasePayload( array( 'tag_name' => 'v2.9.1', 'prerelease' => true, 'zipball_url' => 'https://api.github.com/repos/evolution301/EvolutionCache/zipball/v2.9.1' ) ) );
+
+// Inject newer release into WP update_plugins transient -> response populated!
+set_site_transient( \FeatherCache\Updater::CACHE_KEY, $parsedRel, 3600 );
+$tNew          = new \stdClass();
+$tNew->checked = array( 'feathercache/feathercache.php' => FEATHERCACHE_VERSION );
+$tNew          = \FeatherCache\Updater::injectUpdate( $tNew );
+check( 'updater: injectUpdate populates transient->response for newer version', isset( $tNew->response['feathercache/feathercache.php'] ) && '2.9.0' === $tNew->response['feathercache/feathercache.php']->new_version );
+
+// When already on latest, injectUpdate populates transient->no_update so WP shows auto-update switch!
+$parsedSame            = $parsedRel;
+$parsedSame['version'] = FEATHERCACHE_VERSION;
+set_site_transient( \FeatherCache\Updater::CACHE_KEY, $parsedSame, 3600 );
+$tCur          = new \stdClass();
+$tCur->checked = array( 'feathercache/feathercache.php' => FEATHERCACHE_VERSION );
+$tCur          = \FeatherCache\Updater::injectUpdate( $tCur );
+check( 'updater: injectUpdate populates transient->no_update when current (enables WP auto-update UI)', ! isset( $tCur->response['feathercache/feathercache.php'] ) && isset( $tCur->no_update['feathercache/feathercache.php'] ) );
+
+// normalizeSourceDir renames fallback GitHub zipball folder cleanly to `feathercache/`.
+$tmpSrcParent = WP_CONTENT_DIR . '/upgrade-test/';
+$tmpZipball   = $tmpSrcParent . 'evolution301-EvolutionCache-abc1234/';
+@mkdir( $tmpZipball, 0755, true );
+file_put_contents( $tmpZipball . 'feathercache.php', '<?php // stub' );
+$normDir = \FeatherCache\Updater::normalizeSourceDir( $tmpZipball, $tmpSrcParent, new \stdClass(), array( 'plugin' => 'feathercache/feathercache.php' ) );
+check( 'updater: normalizeSourceDir renames GitHub zipball folder to feathercache/', 'feathercache' === basename( rtrim( (string) $normDir, '/\\' ) ) && is_file( rtrim( (string) $normDir, '/\\' ) . '/feathercache.php' ) );
+
+// Native WP auto_update_plugins toggle + XSS-safe release notes HTML.
+\FeatherCache\Updater::setAutoUpdate( true );
+$autoOn = \FeatherCache\Updater::isAutoUpdateEnabled();
+\FeatherCache\Updater::setAutoUpdate( false );
+$autoOff = ! \FeatherCache\Updater::isAutoUpdateEnabled();
+check( 'updater: setAutoUpdate toggles native WP auto_update_plugins cleanly', $autoOn && $autoOff );
+$notesHtml = \FeatherCache\Updater::formatReleaseNotesHtml( (string) $parsedRel['notes'] );
+check( 'updater: formatReleaseNotesHtml escapes script tags cleanly', false === strpos( $notesHtml, '<script>' ) && false !== strpos( $notesHtml, '<h4>Highlights</h4>' ) );
+delete_site_transient( \FeatherCache\Updater::CACHE_KEY );
 
 // Re-save homepage cache cleanly for serve-test.php.
 $GLOBALS['__options']['feathercache_settings'] = $sett;

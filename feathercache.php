@@ -2,7 +2,8 @@
 /**
  * Plugin Name:       EvolutionCache
  * Description:       面向现代 AI 建站 WordPress 的轻量级整页缓存与双 100 前端加速引擎（纯体分离 Brotli/Gzip + SWR + LiteSpeed 联动 + CSS/JS/LCP/字体/Section 优化）。Fail-open 设计，零第三方依赖、零外网请求、零遥测。
- * Version:           2.0.0
+ * Version:           2.0.1
+ * Update URI:        https://github.com/evolution301/EvolutionCache
  * Requires at least: 5.8
  * Requires PHP:      7.4
  * Author:            Evolution301
@@ -15,7 +16,7 @@ namespace FeatherCache;
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'FEATHERCACHE_VERSION', '2.0.0' );
+define( 'FEATHERCACHE_VERSION', '2.0.1' );
 define( 'FEATHERCACHE_FILE', __FILE__ );
 define( 'FEATHERCACHE_DIR', __DIR__ . '/' );
 define( 'FEATHERCACHE_CACHE_DIR', WP_CONTENT_DIR . '/cache/feathercache/' );
@@ -65,6 +66,7 @@ unset( $__fc_html_file, $__fc_opt_file );
 require_once FEATHERCACHE_DIR . 'includes/PurgeHooks.php';
 require_once FEATHERCACHE_DIR . 'includes/Warmer.php';
 require_once FEATHERCACHE_DIR . 'includes/Rest.php';
+require_once FEATHERCACHE_DIR . 'includes/Updater.php';
 require_once FEATHERCACHE_DIR . 'includes/Admin.php';
 require_once FEATHERCACHE_DIR . 'includes/Cli.php';
 
@@ -152,6 +154,9 @@ final class Plugin {
 			add_action( 'admin_init', array( Dropin::class, 'ensureRuntime' ) );
 			add_action( 'admin_init', array( __CLASS__, 'ensureCronGuard' ) );
 		}
+
+		// Native GitHub Releases updater (admin / WP-Cron / WP-CLI ONLY; zero frontend overhead).
+		Updater::boot();
 
 		// REST API for AI agent takeover.
 		Rest::boot();
@@ -242,6 +247,15 @@ final class Plugin {
 			Dropin::install();
 			Warmer::syncSchedule();
 			self::ensureCronGuard();
+		}
+
+		if ( ! is_string( $stored ) || version_compare( $stored, '2.0.1', '<' ) ) {
+			$cur = get_option( Options::OPT, array() );
+			if ( is_array( $cur ) && ! array_key_exists( 'github_updates', $cur ) ) {
+				Options::patch( array( 'github_updates' => 1 ) );
+			}
+			Dropin::install();
+			Dropin::writeConfig();
 		}
 
 		update_option( 'feathercache_version', FEATHERCACHE_VERSION, false );

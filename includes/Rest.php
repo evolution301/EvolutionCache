@@ -128,6 +128,7 @@ final class Rest {
 			array(
 				'plugin'             => 'EvolutionCache',
 				'version'            => FEATHERCACHE_VERSION,
+				'update'             => class_exists( __NAMESPACE__ . '\\Updater' ) ? Updater::status() : array(),
 				'page_cache'         => empty( $sett['page_cache'] ) ? 'off' : 'on',
 				'dropin'             => $dropin,
 				'js_mode'            => $sett['js_mode'],

@@ -1,0 +1,82 @@
+name: Release Plugin ZIP
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing version tag to build & publish (e.g. v2.0.1)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP 8.2
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: zlib, gd
+
+      - name: Resolve release tag & verify version match
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          VER="${TAG#v}"
+          PHP_VER=$(php -r "preg_match(\"/define\(\s*'FEATHERCACHE_VERSION',\s*'([^']+)'/\", file_get_contents('feathercache.php'), \$m); echo \$m[1] ?? '';")
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Tag=${TAG} Version=${VER} PHP_Version=${PHP_VER}"
+          if [ -z "$PHP_VER" ] || [ "$PHP_VER" != "$VER" ]; then
+            echo "ERROR: Tag version ($VER) does not match FEATHERCACHE_VERSION ($PHP_VER) in feathercache.php!"
+            exit 1
+          fi
+
+      - name: Run full syntax, static security & Phase A/B tests
+        run: |
+          find . -name '*.php' -not -path './tests/tmp/*' -print0 | xargs -0 -n1 php -l
+          php tests/run-tests.php
+          php tests/serve-test.php
+
+      - name: Build verified WordPress plugin ZIP (feathercache/ root)
+        run: |
+          rm -rf tests/tmp tests/expected.html /tmp/fc-release
+          mkdir -p /tmp/fc-release/feathercache
+          cp -a advanced-cache.php feathercache.php uninstall.php includes README.md README.zh-CN.md readme.txt AGENTS.md CHANGELOG.md LICENSE SECURITY.md docs /tmp/fc-release/feathercache/
+          (cd /tmp/fc-release && zip -r -q evolutioncache.zip feathercache && sha256sum evolutioncache.zip > evolutioncache.zip.sha256)
+          python3 - <<'PY'
+          import zipfile, sys
+          zf = zipfile.ZipFile('/tmp/fc-release/evolutioncache.zip')
+          names = zf.namelist()
+          assert all(n.startswith('feathercache/') for n in names), 'Bad root!'
+          assert all('\\' not in n for n in names), 'Backslash found!'
+          assert 'feathercache/includes/Updater.php' in names, 'Missing Updater.php!'
+          assert 'feathercache/includes/Assets/admin.css' in names, 'Missing admin.css!'
+          assert 'feathercache/includes/Assets/admin.js' in names, 'Missing admin.js!'
+          print(f'Verified evolutioncache.zip ({len(names)} entries)')
+          PY
+
+      - name: Publish GitHub Release with evolutioncache.zip
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VER: ${{ steps.meta.outputs.version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" /tmp/fc-release/evolutioncache.zip /tmp/fc-release/evolutioncache.zip.sha256 --clobber
+          else
+            gh release create "$TAG" \
+              /tmp/fc-release/evolutioncache.zip \
+              /tmp/fc-release/evolutioncache.zip.sha256 \
+              --title "EvolutionCache ${TAG}" \
+              --generate-notes
+          fi

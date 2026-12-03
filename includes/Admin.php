@@ -34,6 +34,7 @@ final class Admin {
 		'warmer_limit',
 		'purge_mode',
 		'purge_on_save',
+		'github_updates',
 	);
 
 	/**
@@ -64,6 +65,8 @@ final class Admin {
 		add_action( 'admin_post_feathercache_purge_current', array( __CLASS__, 'handlePurgeCurrent' ) );
 		add_action( 'admin_post_feathercache_regen_key', array( __CLASS__, 'handleRegenKey' ) );
 		add_action( 'admin_post_feathercache_reset', array( __CLASS__, 'handleReset' ) );
+		add_action( 'admin_post_feathercache_check_update', array( __CLASS__, 'handleCheckUpdate' ) );
+		add_action( 'admin_post_feathercache_toggle_autoupdate', array( __CLASS__, 'handleToggleAutoUpdate' ) );
 
 		add_action( 'admin_notices', array( __CLASS__, 'notices' ) );
 		add_filter( 'plugin_action_links_' . plugin_basename( FEATHERCACHE_FILE ), array( __CLASS__, 'actionLinks' ) );
@@ -511,6 +514,64 @@ final class Admin {
 	}
 
 	/**
+	 * Force a fresh GitHub Releases check & refresh WP native update_plugins transient.
+	 */
+	public static function handleCheckUpdate(): void {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Permission denied.', 'feathercache' ) );
+		}
+		if ( 'POST' !== strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) ) {
+			wp_die( esc_html__( 'Method not allowed.', 'feathercache' ), '', array( 'response' => 405 ) );
+		}
+		check_admin_referer( 'feathercache_check_update' );
+
+		$res = Updater::forceCheck();
+		$msg = ! $res['ok']
+			? 'update_error'
+			: ( $res['update_available'] ? 'update_found' : 'update_latest' );
+
+		wp_safe_redirect(
+			add_query_arg(
+				array(
+					'page'   => self::PAGE,
+					'tab'    => self::requestedTabFromPost(),
+					'fc-msg' => $msg,
+				),
+				admin_url( 'admin.php' )
+			)
+		);
+		exit;
+	}
+
+	/**
+	 * Toggle WordPress native auto-updates (`auto_update_plugins`) for EvolutionCache.
+	 */
+	public static function handleToggleAutoUpdate(): void {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Permission denied.', 'feathercache' ) );
+		}
+		if ( 'POST' !== strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) ) {
+			wp_die( esc_html__( 'Method not allowed.', 'feathercache' ), '', array( 'response' => 405 ) );
+		}
+		check_admin_referer( 'feathercache_toggle_autoupdate' );
+
+		$enable = ! empty( $_POST['ec_autoupdate'] );
+		$state  = Updater::setAutoUpdate( $enable );
+
+		wp_safe_redirect(
+			add_query_arg(
+				array(
+					'page'   => self::PAGE,
+					'tab'    => self::requestedTabFromPost(),
+					'fc-msg' => $state ? 'autoupdate_on' : 'autoupdate_off',
+				),
+				admin_url( 'admin.php' )
+			)
+		);
+		exit;
+	}
+
+	/**
 	 * Capability-gated global admin notices (foreign drop-in, write errors, toast on other admin pages).
 	 */
 	public static function notices(): void {
@@ -567,6 +628,9 @@ final class Admin {
 		$imgStatus = ( class_exists( '\\FeatherCache\\Opt\\ImageQueue' ) && method_exists( Opt\ImageQueue::class, 'status' ) )
 			? Opt\ImageQueue::status()
 			: array( 'webp' => false, 'avif' => false, 'queued' => 0, 'done' => 0, 'blacklisted' => 0, 'dims_cached' => 0 );
+		$updStatus = class_exists( __NAMESPACE__ . '\\Updater' )
+			? Updater::status()
+			: array( 'enabled' => true, 'current' => FEATHERCACHE_VERSION, 'latest' => '', 'update_available' => false, 'checked_at' => 0, 'url' => '', 'auto_update' => false, 'error' => false );
 
 		$lastFlsh  = (int) get_option( 'feathercache_last_flush' );
 		$lastWarm  = (int) get_option( 'feathercache_last_warm' );
@@ -872,6 +936,75 @@ final class Admin {
 					</div>
 				</div>
 
+				<!-- GitHub Releases Auto-Update Card -->
+				<div class="ec-card">
+					<div class="ec-card-head">
+						<div>
+							<h2 class="ec-card-title">GitHub 自动更新通道</h2>
+							<p class="ec-card-desc">直接对接官方 GitHub Releases（仅后台/定时任务检查，零前台外连、零遥测）；更新后自动清 OPcache、刷新 Drop-in 与页面缓存。</p>
+						</div>
+						<span class="ec-pill <?php echo ! empty( $updStatus['update_available'] ) ? 'ec-pill--warn' : ( ! empty( $updStatus['auto_update'] ) ? 'ec-pill--ok' : 'ec-pill--muted' ); ?>">
+							<span class="ec-pill-dot" aria-hidden="true"></span>
+							<?php
+							if ( ! empty( $updStatus['update_available'] ) ) {
+								echo esc_html( '发现新版本 v' . $updStatus['latest'] );
+							} elseif ( ! empty( $updStatus['auto_update'] ) ) {
+								echo 'WP 自动更新已开启';
+							} else {
+								echo '手动更新模式';
+							}
+							?>
+						</span>
+					</div>
+					<div class="ec-card-body">
+						<dl class="ec-meta-dl ec-num">
+							<div>
+								<dt>当前安装版本</dt>
+								<dd>v<?php echo esc_html( FEATHERCACHE_VERSION ); ?></dd>
+							</div>
+							<div>
+								<dt>GitHub 最新 Release</dt>
+								<dd>
+									<?php if ( '' !== $updStatus['latest'] ) : ?>
+										v<?php echo esc_html( $updStatus['latest'] ); ?>
+									<?php elseif ( ! empty( $updStatus['error'] ) ) : ?>
+										检查暂不可达（稍后自动重试）
+									<?php else : ?>
+										尚未检查
+									<?php endif; ?>
+								</dd>
+							</div>
+							<div>
+								<dt>上次检查时间</dt>
+								<dd><?php echo esc_html( ! empty( $updStatus['checked_at'] ) ? date_i18n( 'Y-m-d H:i', (int) $updStatus['checked_at'] ) : '尚未执行' ); ?></dd>
+							</div>
+						</dl>
+
+						<div class="ec-action-bar">
+							<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
+								<input type="hidden" name="action" value="feathercache_check_update">
+								<input type="hidden" name="ec_tab" value="overview">
+								<?php wp_nonce_field( 'feathercache_check_update' ); ?>
+								<button type="submit" class="button ec-btn">立即检查更新</button>
+							</form>
+
+							<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
+								<input type="hidden" name="action" value="feathercache_toggle_autoupdate">
+								<input type="hidden" name="ec_tab" value="overview">
+								<input type="hidden" name="ec_autoupdate" value="<?php echo ! empty( $updStatus['auto_update'] ) ? '0' : '1'; ?>">
+								<?php wp_nonce_field( 'feathercache_toggle_autoupdate' ); ?>
+								<button type="submit" class="button <?php echo ! empty( $updStatus['auto_update'] ) ? 'ec-btn' : 'button-primary ec-btn-primary'; ?>">
+									<?php echo ! empty( $updStatus['auto_update'] ) ? '关闭 WP 自动更新' : '开启 WP 自动更新'; ?>
+								</button>
+							</form>
+
+							<?php if ( ! empty( $updStatus['update_available'] ) ) : ?>
+								<a class="button button-primary ec-btn-primary" href="<?php echo esc_url( admin_url( 'update-core.php' ) ); ?>">前往 WP 一键更新</a>
+							<?php endif; ?>
+						</div>
+					</div>
+				</div>
+
 				<!-- Active Optimization Matrix -->
 				<div class="ec-card">
 					<div class="ec-card-head">
@@ -1023,6 +1156,7 @@ final class Admin {
 								<?php
 								self::renderSwitchRow( 'warmer_enabled', '启用每小时自动预热', '按 20 秒时间片续跑直至全站预热完成，带并发退避与 SSRF 防护。', $s );
 								self::renderNumberRow( 'warmer_limit', '单轮预热页数上限', '自动巡检每次收集的最大 URL 数（0 – 500；手动触发在设为 0 时默认按 100 执行）。', $s, 0, 500, '页' );
+								self::renderSwitchRow( 'github_updates', '启用 GitHub Releases 更新检查', '每 6 小时仅在后台/定时任务检测官方仓库新版本并接入 WP 原生自动更新（前台请求零外连）。', $s );
 								?>
 							</div>
 						</div>
@@ -1465,6 +1599,21 @@ final class Admin {
 			}
 			if ( 'reset' === $msg ) {
 				return array( 'type' => 'ok', 'text' => '已恢复 v2.0 双 100 推荐默认配置（现有 API 密钥已保留），并已刷新页面缓存。' );
+			}
+			if ( 'update_found' === $msg ) {
+				return array( 'type' => 'warn', 'text' => '检测到 GitHub 新版本！可点击「前往 WP 一键更新」或等待 WordPress 自动更新完成。' );
+			}
+			if ( 'update_latest' === $msg ) {
+				return array( 'type' => 'ok', 'text' => '当前已是最新 GitHub Release 版本（v' . FEATHERCACHE_VERSION . '）。' );
+			}
+			if ( 'update_error' === $msg ) {
+				return array( 'type' => 'warn', 'text' => '暂时无法连接 GitHub Releases API（可能遇网络波动或限流），15 分钟后将自动重试。' );
+			}
+			if ( 'autoupdate_on' === $msg ) {
+				return array( 'type' => 'ok', 'text' => '已开启 WordPress 原生自动更新：GitHub 发布新 Release 后站点将自动升级并刷新缓存。' );
+			}
+			if ( 'autoupdate_off' === $msg ) {
+				return array( 'type' => 'info', 'text' => '已关闭自动更新，仍会在检测到新版本时显示更新提示。' );
 			}
 		}
 

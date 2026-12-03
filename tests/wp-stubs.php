@@ -30,7 +30,9 @@ function wp_json_encode( $v, $f = 0 ) { return json_encode( $v, $f ); }
 function wp_mkdir_p( $dir ) { return is_dir( $dir ) || mkdir( $dir, 0755, true ); }
 
 $GLOBALS['__options']        = array();
+$GLOBALS['__site_options']   = array();
 $GLOBALS['__transients']     = array();
+$GLOBALS['__site_transients'] = array();
 $GLOBALS['__actions']        = array();
 $GLOBALS['__scheduled']      = array();
 $GLOBALS['__can_manage']     = true;
@@ -49,6 +51,11 @@ function delete_option( $k ) { unset( $GLOBALS['__options'][ $k ] ); return true
 function get_transient( $k ) { return array_key_exists( $k, $GLOBALS['__transients'] ) ? $GLOBALS['__transients'][ $k ] : false; }
 function set_transient( $k, $v, $e = 0 ) { $GLOBALS['__transients'][ $k ] = $v; return true; }
 function delete_transient( $k ) { unset( $GLOBALS['__transients'][ $k ] ); return true; }
+function get_site_transient( $k ) { return array_key_exists( $k, $GLOBALS['__site_transients'] ) ? $GLOBALS['__site_transients'][ $k ] : false; }
+function set_site_transient( $k, $v, $e = 0 ) { $GLOBALS['__site_transients'][ $k ] = $v; return true; }
+function delete_site_transient( $k ) { unset( $GLOBALS['__site_transients'][ $k ] ); return true; }
+function get_site_option( $k, $d = false ) { return array_key_exists( $k, $GLOBALS['__site_options'] ) ? $GLOBALS['__site_options'][ $k ] : $d; }
+function update_site_option( $k, $v ) { $GLOBALS['__site_options'][ $k ] = $v; return true; }
 
 function wp_parse_url( $url, $component = -1 ) { return parse_url( (string) $url, $component ); }
 function home_url( $path = '' ) {
@@ -120,4 +127,7 @@ if ( ! class_exists( 'WP_Error' ) ) {
 			$this->data    = $data;
 		}
 	}
+}
+if ( ! function_exists( 'is_wp_error' ) ) {
+	function is_wp_error( $thing ) { return $thing instanceof WP_Error; }
 }
