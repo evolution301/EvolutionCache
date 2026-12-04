@@ -384,23 +384,27 @@ final class Js {
 		if ( $len <= 0 || $len > 24576 ) {
 			return false;
 		}
-		// Never auto-keep scripts touching jQuery, Elementor, CF7, analytics/pixel SDKs, XHR/Beacon, or dynamic <script> injection.
-		if ( preg_match( '/\b(?:jQuery|elementorFrontend|elementorModules|Swiper|EvgSwiper|gtag|dataLayer|fbq|ttq|clarity|_hmt|lintrk|grecaptcha|turnstile|wpcf7|wc_|woocommerce|XMLHttpRequest|sendBeacon)\b|\$\s*\(|\$\.|createElement\s*\(\s*["\']script["\']/i', $body ) ) {
+		// Never auto-keep scripts depending on delayed libraries (jQuery/Elementor/Swiper/CF7/WC) or injecting external <script> tags.
+		if ( preg_match( '/\b(?:jQuery|elementorFrontend|elementorModules|Swiper|EvgSwiper|wpcf7|wc_|woocommerce)\b|\$\s*\(|\$\.|createElement\s*\(\s*["\']script["\']/i', $body ) ) {
 			return false;
 		}
-		// 1) Defines any function called by an [onclick="..."] attribute on this page.
+		// 1) Defines any function called by an [onclick="..."] attribute on this page (safe even if comments/click-callbacks mention window.gtag/fbq).
 		if ( ! empty( $onclickFns ) ) {
 			foreach ( $onclickFns as $fn => $_ ) {
 				$q = preg_quote( $fn, '/' );
-				if ( preg_match( '/(?:\bfunction\s+' . $q . '\b|(?:window\s*\.\s*|\b)' . $q . '\s*=\s*function\b|window\s*\[\s*["\']' . $q . '["\']\s*\]\s*=)/', $body ) ) {
+				if ( preg_match( '/(?:\bfunction\s+' . $q . '\b|(?:window\s*\.\s*|\b)' . $q . '\s*=\s*(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)|window\s*\[\s*["\']' . $q . '["\']\s*\]\s*=)/', $body ) ) {
 					return true;
 				}
 			}
 		}
-		// 2) Tiny (<=16KB) pure-DOM interactive UI widget script (FAQ/accordion/lightbox/modal/tabs/file-slot).
+		// Block pure analytics/tracker/captcha/network-ping inline blocks from rule (2).
+		if ( preg_match( '/\b(?:gtag|dataLayer|fbq|ttq|clarity|_hmt|lintrk|grecaptcha|turnstile|XMLHttpRequest|sendBeacon)\b/i', $body ) ) {
+			return false;
+		}
+		// 2) Tiny (<=16KB) pure-DOM interactive UI widget script (FAQ/accordion/lightbox/modal/slider/carousel/gallery/tabs/file-slot).
 		if ( $len <= 16384
 			&& preg_match( '/\b(?:addEventListener|onclick)\b/', $body )
-			&& preg_match( '/(?:faq|accordion|lightbox|modal|drawer|data-evg-add-file|aria-expanded)/i', $body ) ) {
+			&& preg_match( '/(?:faq|accordion|lightbox|modal|drawer|slider|carousel|gallery|data-evg-add-file|aria-expanded)/i', $body ) ) {
 			return true;
 		}
 		return false;
@@ -605,16 +609,19 @@ final class Js {
 		return '<script id="ec-delay-rt" data-ec-keep>!function(){'
 			. '"use strict";'
 			. 'var d=document,w=window,run=0,done=0,rep=0,pc=null,pk=null,ph=null,mx=null,my=null,dcl=[],ld=[],pend=0,sawPend=0,mo=null,mc=0;'
-			// Real-interaction capture & replay (interactive UI only; never blocks normal <a href="/page">, <button type="submit">, or .ec-facade).
+			// Real-interaction capture & replay (never blocks native <details>/<summary>, already-defined [onclick], normal <a href="/page">, <button type="submit">, or .ec-facade).
+			. 'function ndOc(el){var c=(el.getAttribute("onclick")||"").trim(),m=c.match(/^(?:return\s+)?(?:window\.)?([A-Za-z_$][\w$]*)\s*\(/);return!!(m&&typeof w[m[1]]!=="function")}'
 			. 'function ic(t){if(t&&t.nodeType===3)t=t.parentElement;if(!t||!t.closest)return null;'
-			. 'if(t.closest(".ec-facade"))return null;'
+			. 'if(t.closest(".ec-facade,summary"))return null;'
+			. 'var oc=t.closest("[onclick]");if(oc)return ndOc(oc)?oc:null;'
 			. 'var a=t.closest("a[href]");'
 			. 'if(a){var h=(a.getAttribute("href")||"").trim();'
 			. 'var tog=(h===""||h==="#"||h.indexOf("javascript:")===0)'
-			. '||(a.matches&&a.matches("[onclick],[aria-haspopup],[aria-expanded],[aria-controls],[role=button],[role=tab],.dropdown-toggle,.menu-toggle,.sub-menu-toggle,.ast-menu-toggle,.elementor-menu-toggle,.faq-trigger,[class*=faq-trigger],[class*=accordion-trigger],.trp-ls-shortcode-disabled-language,[data-toggle],[data-bs-toggle],[data-wp-on--click]"))'
+			. '||(a.matches&&a.matches("[aria-haspopup],[role=tab],.dropdown-toggle,.menu-toggle,.sub-menu-toggle,.ast-menu-toggle,.elementor-menu-toggle,.trp-ls-shortcode-disabled-language,[data-toggle],[data-bs-toggle],[data-wp-on--click]"))'
 			. '||!!a.closest(".trp-ls-shortcode-current-language,.trp-current-language-item__wrapper");'
 			. 'return tog?a:null}'
-			. 'var e=t.closest("button,[onclick],[role=button],[role=tab],.menu-toggle,.sub-menu-toggle,.ast-menu-toggle,.elementor-menu-toggle,.wp-block-navigation__responsive-container-open,.wp-block-navigation-submenu__toggle,.faq-trigger,[class*=faq-trigger],[class*=accordion-trigger],.dropdown-toggle,.elementor-tab-title,[data-wp-on--click],[aria-haspopup],[aria-expanded],[aria-controls],[data-toggle],[data-bs-toggle],.trp-shortcode-arrow,.trp-current-language-item__wrapper,.trp-ls-shortcode-current-language,.trp-ls-shortcode-disabled-language,.trp-shortcode-switcher__wrapper,.trp-shortcode-overlay,.trp-language-switcher,a[href=\'#\'],a[href=\'\'],a[href^=\'javascript:\']");'
+			. 'if(t.closest(".faq-trigger,[class*=faq-trigger],[class*=accordion-trigger]")&&!t.closest(".elementor-widget"))return null;'
+			. 'var e=t.closest("button,[role=button],[role=tab],.menu-toggle,.sub-menu-toggle,.ast-menu-toggle,.elementor-menu-toggle,.wp-block-navigation__responsive-container-open,.wp-block-navigation-submenu__toggle,.dropdown-toggle,.elementor-tab-title,[data-wp-on--click],[aria-haspopup],[aria-expanded],[aria-controls],[data-toggle],[data-bs-toggle],.trp-shortcode-arrow,.trp-current-language-item__wrapper,.trp-ls-shortcode-current-language,.trp-ls-shortcode-disabled-language,.trp-shortcode-switcher__wrapper,.trp-shortcode-overlay,.trp-language-switcher,a[href=\'#\'],a[href=\'\'],a[href^=\'javascript:\']");'
 			. 'if(!e)return null;'
 			. 'if(e.tagName==="BUTTON"){var bt=(e.getAttribute("type")||"").toLowerCase();if(bt==="submit"||(!bt&&e.form))return null}'
 			. 'if((e.tagName==="INPUT"&&(e.type||"").toLowerCase()!=="button")||e.tagName==="TEXTAREA"||e.tagName==="SELECT")return null;'

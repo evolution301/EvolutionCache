@@ -144,7 +144,7 @@ file_put_contents(
 /* ================================================================== */
 
 $defs = \FeatherCache\Options::defaults();
-check( 'options: version is 2.1.4', '2.1.4' === FEATHERCACHE_VERSION );
+check( 'options: version is 2.1.5', '2.1.5' === FEATHERCACHE_VERSION );
 check( 'options: default cache_ttl is 86400 (24h)', 86400 === (int) $defs['cache_ttl'] );
 check( 'options: default js_delay_timeout is 12000', 12000 === (int) $defs['js_delay_timeout'] );
 check( 'options: default cache_swr is 86400', 86400 === (int) $defs['cache_swr'] );
@@ -3909,11 +3909,14 @@ check(
 
 $v214Html = '<!DOCTYPE html><html><head></head><body>'
 	. '<div class="gallery-item" onclick="openLightbox(this)"><img src="/a.jpg"></div>'
+	. '<button onclick="lp2Copy()">Copy</button>'
 	. '<button class="pfb-faq-trigger" aria-expanded="false">Q1</button>'
+	. '<div id="showroom-gallery-slider"><button id="next-slide">Next</button></div>'
 	. '<form class="wpcf7-form"><input type="text"></form>'
 	. '<script>window.clarity=window.clarity||function(){};var s=document.createElement("script");s.src="https://www.clarity.ms/tag/x";</script>'
-	. '<script>(function(){window.openLightbox=function(el){return el;};window.closeLightbox=function(){};})();</script>'
+	. '<script>(function(){/* fbq comment */ window.openLightbox=function(el){return el;};window.lp2Copy=()=>{if(window.fbq)window.fbq("track","Contact");};})();</script>'
 	. '<script>(function(){var ts=document.querySelectorAll("#pfb-faq .pfb-faq-trigger");ts.forEach(function(t){t.addEventListener("click",function(){});});})();</script>'
+	. '<script>(function(){var c=document.getElementById("showroom-gallery-slider");if(c)c.addEventListener("click",function(){});})();</script>'
 	. '<script id="wp-hooks-js" src="https://example.test/x/i/js/dist/hooks.js"></script>'
 	. '<script id="wp-i18n-js" src="https://example.test/x/i/js/dist/i18n.js"></script>'
 	. '<script id="wp-i18n-js-after">wp.i18n.setLocaleData({"text direction\u0004ltr":["ltr"]});</script>'
@@ -3925,11 +3928,14 @@ $v214Html = '<!DOCTYPE html><html><head></head><body>'
 $v214Out = \FeatherCache\Opt\Js::process( $v214Html, array( 'js_mode' => 'delay', 'js_delay_timeout' => 12000, 'js_delay_exclude' => '' ) );
 
 check(
-	'v2.1.4/js: preserves zero-dep [onclick] & inline FAQ scripts while still delaying Clarity & jQuery',
-	1 === preg_match( '#<script>\(function\(\)\{window\.openLightbox=#', $v214Out )
+	'v2.1.5/js: preserves zero-dep [onclick] (incl. arrow fn + fbq guard), inline FAQ, and inline slider while delaying Clarity & jQuery',
+	1 === preg_match( '#<script>\(function\(\)\{/\* fbq comment \*/ window\.openLightbox=#', $v214Out )
 	&& 1 === preg_match( '#<script>\(function\(\)\{var ts=document\.querySelectorAll\("\#pfb-faq#', $v214Out )
+	&& 1 === preg_match( '#<script>\(function\(\)\{var c=document\.getElementById\("showroom-gallery-slider"#', $v214Out )
 	&& 1 === preg_match( '#<script type="text/ec-delay">window\.clarity=#', $v214Out )
 	&& 1 === preg_match( '#id="jquery-core-js"[^>]*type="text/ec-delay"#', $v214Out )
+	&& false !== strpos( $v214Out, '.ec-facade,summary' )
+	&& false !== strpos( $v214Out, 'function ndOc(' )
 );
 check(
 	'v2.1.4/js: preserves synchronous footer order for wp-hooks-js -> wp-i18n-js -> wp-i18n-js-after on wpcf7-form pages',

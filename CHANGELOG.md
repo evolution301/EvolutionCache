@@ -3,6 +3,13 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.1.5] - 2026-12-05
+
+### Fixed / 修复
+- **Refined `ec-delay-rt` Click Capture & Inline Slider/`[onclick]` Preservation (`Opt\Js`)**:
+  - Skipped native `<summary>`, already-defined `window[fn]` `[onclick]` elements, and non-Elementor `.faq-trigger` buttons in capture-phase `ic(t)` so live FAQ accordions and `<details>/<summary>` toggle synchronously on click without 50ms replay delay, while still capturing undefined `[onclick]` functions (`typeof window[fn] !== 'function'`) and Elementor widgets.
+  - Added `slider`/`carousel`/`gallery` to zero-dep inline UI preservation and allowed `[onclick]`-defining vanilla scripts that contain optional `gtag`/`fbq` click-tracking guards or comments.
+
 ## [2.1.4] - 2026-12-05
 
 ### Fixed / 修复
