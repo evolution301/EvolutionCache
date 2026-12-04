@@ -397,6 +397,12 @@
 	letter-spacing: -0.02em;
 }
 
+.ec-kpi-mid {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
 .ec-kpi-chips {
 	display: flex;
 	flex-wrap: wrap;

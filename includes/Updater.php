@@ -10,8 +10,8 @@
  *    WordPress 5.5+'s native "Enable auto-updates" toggle is always available.
  *  - Normalizes extracted folder name via `upgrader_source_selection` so fallback
  *    GitHub zipballs never deactivate the plugin on upgrade.
- *  - Invalidates plugin OPcache, refreshes standalone drop-in, and flushes page
- *    cache automatically upon `upgrader_process_complete`.
+ *  - Invalidates plugin OPcache and refreshes standalone drop-in & schedules
+ *    seamlessly upon `upgrader_process_complete` without wiping cached pages.
  *
  * @package FeatherCache
  */
@@ -513,8 +513,8 @@ final class Updater {
 	}
 
 	/**
-	 * Hook: `upgrader_process_complete` — post-update OPcache clear, drop-in refresh,
-	 * upgrade routine, and page-cache flush so auto-updates are completely seamless.
+	 * Hook: `upgrader_process_complete` — post-update OPcache clear, drop-in/config
+	 * refresh, and cron schedule sync while keeping cached pages & warmer cursor intact.
 	 *
 	 * @param object $upgrader
 	 * @param array  $options
@@ -557,7 +557,12 @@ final class Updater {
 		try {
 			Dropin::install();
 			Dropin::writeConfig();
-			CacheStore::flush( false );
+			if ( class_exists( Warmer::class ) ) {
+				Warmer::syncSchedule();
+			}
+			if ( class_exists( '\\FeatherCache\\Opt\\ImageQueue' ) && method_exists( '\\FeatherCache\\Opt\\ImageQueue', 'scheduleAutoTick' ) ) {
+				Opt\ImageQueue::scheduleAutoTick();
+			}
 		} catch ( \Throwable $e ) { // phpcs:ignore
 			// Fail-open: never break WordPress upgrader completion.
 		}

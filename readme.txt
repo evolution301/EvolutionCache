@@ -4,7 +4,7 @@ Tags: performance, cache, pagespeed, brotli, lcp, core-web-vitals
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.1.1
+Stable tag: 2.1.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -24,7 +24,7 @@ EvolutionCache v2.1 面向全生态 WordPress 网站（Elementor / Hello Element
 * JS 懒执行引擎：原位 `type="text/ec-delay"`、默认 12000ms 超时（`0`=纯交互）、按序执行 + `DOMContentLoaded`/`load`/首次点击重放、排除外链降级 `defer` 并保护 `*-js-extra`
 * 图片 / LCP / 嵌入：智能 LCP 跳过 Logo 与国旗、纠正 WP 误加 `loading="lazy"`、Slot 1 `imagesrcset` 预加载、纠偏错写 `sizes`、本地位图与 SVG `viewBox` 自动补宽高锁死 CLS=0、异步多断点 AVIF/WebP 队列、YouTube/Vimeo Facade + 视频延迟挂载
 * 字体 / Section / A11y：按需 `preconnect`（带 `crossorigin`）、按 `<html lang>` 剥离跨语种字体 preload、Top-50 静态 Metric Override Fallback、首屏外 `<section>` `content-visibility: auto`、WCAG 2.5.3 无障碍链接标签
-* AI 一等公民：8 个 REST 端点（含 `POST /warmer/tick`，支持 `X-EvolutionCache-Key` 密钥头或应用密码）+ WP-CLI（`wp evolutioncache status|flush|purge|warm|config|check-update`）
+* AI 一等公民：9 个 REST 端点（含 `POST /warmer/tick` 与 `POST /images/tick`，支持 `X-EvolutionCache-Key` 密钥头或应用密码）+ WP-CLI（`wp evolutioncache status|flush|purge|warm|config|check-update`）
 
 == Installation ==
 
@@ -32,6 +32,11 @@ EvolutionCache v2.1 面向全生态 WordPress 网站（Elementor / Hello Element
 2. 无需额外配置即可生效；后台左侧菜单 "EvolutionCache" 可查看状态、获取 AI 接管密钥或展开高级设置。
 
 == Changelog ==
+
+= 2.1.2 =
+* 无损平滑升级与全站软失效（`CacheStore::softFlushAll()`）：EvolutionCache 自身版本升级不再清空已缓存页面或重置预热游标；其他插件/主题升级在 `purge_mode=smart` 且开启 SWR 时仅软过期 `.meta.json` 并触发后台渐进刷新，磁盘页面变体数量保持不归零、访客立即命中 SWR
+* 零 SQL 主动媒体库扫描与多通道自驱转图引擎（`Opt\ImageQueue` + `POST /evolutioncache/v1/images/tick`）：队列容量提升至 2,500，无需等待冷页面访问即可主动遍历 `uploads/` 增量入队（跳过缩略小图、零 `$wpdb` 查询），通过 FastCGI/LiteSpeed 响应后零 TTFB 切片 + 30s HMAC 签名回环自驱高速消化全库多断点 AVIF/WebP
+* 后台 4 卡片实时联动遥测（`Rest` + `Admin` + `admin.js`）：`GET /warmer` 与 `POST /warmer/tick` 同步附带实时缓存磁盘明细（`stats`）与图片队列状态（`images`）；后台「缓存磁盘占用」与新增进度条的「图片编解码与队列」随预热/转图实时跳动更新，并在 `DISABLE_WP_CRON` 或环回受限主机打开面板时自动接力推进图片转码
 
 = 2.1.1 =
 * 修复 WP 后台管理面板与 WordPress 原生 `forms.css` 的选择器权重冲突：修复开启状态开关（`.ec-switch:checked::before`）在桌面端与手机端（`<=782px`）被原生样式撑大至 `21px/30px` 导致白圆球右凸下坠的问题，精准锁死 `40×22px` 轨道与居中 `16×16px` 圆球；同步加固数字输入框（`108×34px`）、单选卡片、行内复选框与手机端行内 `<code>` 防拆行

@@ -118,37 +118,62 @@ final class Admin {
 		wp_enqueue_style( 'evolutioncache-admin', $base . 'admin.css', array(), FEATHERCACHE_VERSION );
 		wp_enqueue_script( 'evolutioncache-admin', $base . 'admin.js', array(), FEATHERCACHE_VERSION, true );
 
-		$warmer = Warmer::status();
-		$hasRem = ! empty( $warmer['has_remaining'] );
+		$s           = Options::all();
+		$warmer      = Warmer::status();
+		$hasRem      = ! empty( $warmer['has_remaining'] );
+		$imgStatus   = ( class_exists( '\\FeatherCache\\Opt\\ImageQueue' ) && method_exists( Opt\ImageQueue::class, 'status' ) )
+			? Opt\ImageQueue::status()
+			: array();
+		$imgOptOn    = ! empty( $s['img_avif_webp'] ) || ! empty( $s['img_opt'] );
+		$imgCodecOk  = ! empty( $imgStatus['webp'] ) || ! empty( $imgStatus['avif'] );
+		$imgScanDone = ! array_key_exists( 'scan_complete', $imgStatus ) || ! empty( $imgStatus['scan_complete'] );
+		$imgActive   = ( (int) ( $imgStatus['queued'] ?? 0 ) > 0 )
+			|| ! empty( $imgStatus['running'] )
+			|| ( $imgOptOn && $imgCodecOk && ! $imgScanDone );
+
 		wp_localize_script(
 			'evolutioncache-admin',
 			'ecAdminConfig',
 			array(
 				'warmerUrl'             => rest_url( 'evolutioncache/v1/warmer' ),
 				'warmerTickUrl'         => rest_url( 'evolutioncache/v1/warmer/tick' ),
+				'imagesTickUrl'         => rest_url( 'evolutioncache/v1/images/tick' ),
 				'restNonce'             => wp_create_nonce( 'wp_rest' ),
 				'warmerRunning'         => ! empty( $warmer['running'] ),
 				'warmerPending'         => ! empty( $warmer['pending'] ),
 				'warmerHasRemaining'    => $hasRem,
 				'warmerLoopbackBlocked' => ! empty( $warmer['loopback_blocked'] ),
+				'imagesActive'          => $imgActive,
+				'imgOptEnabled'         => ( $imgOptOn && $imgCodecOk ),
 				'cliServer'             => ( 'cli-server' === PHP_SAPI ),
 				'warmerUpdatedAt'       => (int) ( $warmer['updated_at'] ?? 0 ),
 				'fcMsg'                 => isset( $_GET['fc-msg'] ) ? sanitize_key( wp_unslash( $_GET['fc-msg'] ) ) : '',
 				'i18n'          => array(
-					'copied'        => '已复制',
-					'copy'          => '复制',
-					'reveal'        => '显示密钥',
-					'hide'          => '隐藏密钥',
-					'confirmRotate' => '重新生成后，旧的 API 密钥和内部 SWR 签名将立即失效。确定继续吗？',
-					'confirmReset'  => '确定恢复 v2.0 双 100 推荐默认配置吗？（当前 API 密钥会被保留）',
-					'unsaved'       => '有未保存的设置更改',
-					'saved'         => '所有设置已同步',
-					'running'       => '预热运行中',
-					'idle'          => '预热空闲',
-					'doneLabel'     => '已暖',
-					'skippedLabel'  => '跳过已热',
-					'failedLabel'   => '失败',
-					'totalLabel'    => '总计',
+					'copied'         => '已复制',
+					'copy'           => '复制',
+					'reveal'         => '显示密钥',
+					'hide'           => '隐藏密钥',
+					'confirmRotate'  => '重新生成后，旧的 API 密钥和内部 SWR 签名将立即失效。确定继续吗？',
+					'confirmReset'   => '确定恢复 v2.0 双 100 推荐默认配置吗？（当前 API 密钥会被保留）',
+					'unsaved'        => '有未保存的设置更改',
+					'saved'          => '所有设置已同步',
+					'running'        => '预热运行中',
+					'idle'           => '预热空闲',
+					'doneLabel'      => '已暖',
+					'skippedLabel'   => '跳过已热',
+					'failedLabel'    => '失败',
+					'totalLabel'     => '总计',
+					'filesUnit'      => '文件',
+					'pagesLabel'     => '页面变体',
+					'assetsLabel'    => '资产',
+					'criticalLabel'  => 'Critical',
+					'imgRunning'     => '转码运行中',
+					'imgReady'       => '转码就绪',
+					'imgIdle'        => '空闲',
+					'imgDoneLabel'   => '已完成',
+					'imgQueuedLabel' => '待转',
+					'imgDimsLabel'   => '尺寸索引',
+					'imgIdleMeta'    => '队列空闲',
 				),
 			)
 		);
@@ -695,6 +720,27 @@ final class Admin {
 		$wActive    = ! empty( $warmer['running'] ) || ! empty( $warmer['pending'] ) || ! empty( $warmer['has_remaining'] );
 		$cronHealth = ( isset( $warmer['cron_health'] ) && is_array( $warmer['cron_health'] ) ) ? $warmer['cron_health'] : Warmer::cronHealth();
 
+		// Image queue telemetry & progress.
+		$imgOptOn    = ! empty( $s['img_avif_webp'] ) || ! empty( $s['img_opt'] );
+		$imgCodecOk  = ! empty( $imgStatus['webp'] ) || ! empty( $imgStatus['avif'] );
+		$imgQueued   = (int) ( $imgStatus['queued'] ?? 0 );
+		$imgDone     = (int) ( $imgStatus['done'] ?? 0 );
+		$imgTotal    = (int) ( $imgStatus['total'] ?? ( $imgDone + $imgQueued ) );
+		$imgDims     = (int) ( $imgStatus['dims_cached'] ?? 0 );
+		$imgScanDone = ! array_key_exists( 'scan_complete', $imgStatus ) || ! empty( $imgStatus['scan_complete'] );
+		$imgActive   = ( $imgQueued > 0 || ! empty( $imgStatus['running'] ) || ( $imgOptOn && $imgCodecOk && ! $imgScanDone ) );
+		$imgBarPct   = $imgTotal > 0 ? max( 0, min( 100, (int) round( ( $imgDone / $imgTotal ) * 100 ) ) ) : 0;
+		if ( $imgActive ) {
+			$imgPillClass = 'ec-pill--info';
+			$imgPillLabel = '转码运行中';
+		} elseif ( $imgTotal > 0 ) {
+			$imgPillClass = 'ec-pill--ok';
+			$imgPillLabel = '转码就绪';
+		} else {
+			$imgPillClass = 'ec-pill--muted';
+			$imgPillLabel = '空闲';
+		}
+
 		// Action banner text (from fc-msg or user toast transient).
 		$banner = self::resolveActionBanner();
 
@@ -711,6 +757,7 @@ final class Admin {
 		$restWarm    = rest_url( 'evolutioncache/v1/warm' );
 		$restWarmer  = rest_url( 'evolutioncache/v1/warmer' );
 		$restTick    = rest_url( 'evolutioncache/v1/warmer/tick' );
+		$restImgTick = rest_url( 'evolutioncache/v1/images/tick' );
 		$restCrit    = rest_url( 'evolutioncache/v1/critical-css' );
 		$restSett    = rest_url( 'evolutioncache/v1/settings' );
 
@@ -863,11 +910,11 @@ final class Admin {
 				<article class="ec-kpi">
 					<div class="ec-kpi-head">
 						<span class="ec-kpi-label">缓存磁盘占用</span>
-						<span class="ec-chip ec-num"><?php echo esc_html( number_format_i18n( $stats['files'] ) ); ?> 文件</span>
+						<span id="ec-stat-files" class="ec-chip ec-num"><?php echo esc_html( number_format_i18n( $stats['files'] ) ); ?> 文件</span>
 					</div>
-					<div class="ec-kpi-value ec-num"><?php echo esc_html( size_format( $stats['bytes'] ) ); ?></div>
-					<div class="ec-kpi-meta ec-num">
-						页面变体 <?php echo esc_html( number_format_i18n( $stats['pages'] ) ); ?> (<?php echo esc_html( size_format( $stats['page_bytes'] ) ); ?>) · 资产 <?php echo esc_html( number_format_i18n( $stats['assets'] ) ); ?> · Critical <?php echo esc_html( number_format_i18n( $stats['critical'] ) ); ?>
+					<div id="ec-stat-bytes" class="ec-kpi-value ec-num"><?php echo esc_html( (string) size_format( (int) $stats['bytes'] ) ?: '0 B' ); ?></div>
+					<div id="ec-stat-meta" class="ec-kpi-meta ec-num">
+						页面变体 <?php echo esc_html( number_format_i18n( $stats['pages'] ) ); ?> (<?php echo esc_html( (string) size_format( (int) $stats['page_bytes'] ) ?: '0 B' ); ?>) · 资产 <?php echo esc_html( number_format_i18n( $stats['assets'] ) ); ?> · Critical <?php echo esc_html( number_format_i18n( $stats['critical'] ) ); ?>
 					</div>
 				</article>
 
@@ -901,17 +948,30 @@ final class Admin {
 				<article class="ec-kpi">
 					<div class="ec-kpi-head">
 						<span class="ec-kpi-label">图片编解码与队列</span>
-					</div>
-					<div class="ec-kpi-chips">
-						<span class="ec-chip <?php echo ! empty( $imgStatus['avif'] ) ? 'ec-chip--on' : ''; ?>">
-							AVIF: <?php echo ! empty( $imgStatus['avif'] ) ? '可用' : '不支持'; ?>
-						</span>
-						<span class="ec-chip <?php echo ! empty( $imgStatus['webp'] ) ? 'ec-chip--on' : ''; ?>">
-							WebP: <?php echo ! empty( $imgStatus['webp'] ) ? '可用' : '不支持'; ?>
+						<span id="ec-img-pill" class="ec-pill <?php echo esc_attr( $imgPillClass ); ?>">
+							<span class="ec-pill-dot" aria-hidden="true"></span>
+							<span id="ec-img-pill-text"><?php echo esc_html( $imgPillLabel ); ?></span>
 						</span>
 					</div>
-					<div class="ec-kpi-meta ec-num">
-						队列待转 <?php echo esc_html( number_format_i18n( (int) $imgStatus['queued'] ) ); ?> · 已完成 <?php echo esc_html( number_format_i18n( (int) $imgStatus['done'] ) ); ?> · 尺寸索引 <?php echo esc_html( number_format_i18n( (int) $imgStatus['dims_cached'] ) ); ?>
+					<div class="ec-kpi-mid">
+						<div class="ec-kpi-chips">
+							<span class="ec-chip <?php echo ! empty( $imgStatus['avif'] ) ? 'ec-chip--on' : ''; ?>">
+								AVIF: <?php echo ! empty( $imgStatus['avif'] ) ? '可用' : '不支持'; ?>
+							</span>
+							<span class="ec-chip <?php echo ! empty( $imgStatus['webp'] ) ? 'ec-chip--on' : ''; ?>">
+								WebP: <?php echo ! empty( $imgStatus['webp'] ) ? '可用' : '不支持'; ?>
+							</span>
+						</div>
+						<div class="ec-progress" role="progressbar" aria-label="图片转码进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="<?php echo esc_attr( (string) $imgBarPct ); ?>">
+							<div id="ec-img-bar" class="ec-progress-bar <?php echo ( ! $imgActive && $imgTotal > 0 && $imgBarPct >= 100 ) ? 'ec-progress-bar--ok' : ''; ?>" style="inline-size:<?php echo esc_attr( (string) $imgBarPct ); ?>%"></div>
+						</div>
+					</div>
+					<div class="ec-kpi-meta ec-num" id="ec-img-meta">
+						<?php if ( $imgTotal > 0 ) : ?>
+							已完成 <?php echo esc_html( number_format_i18n( $imgDone ) ); ?> / <?php echo esc_html( number_format_i18n( $imgTotal ) ); ?> (<?php echo esc_html( (string) $imgBarPct ); ?>%) · 待转 <?php echo esc_html( number_format_i18n( $imgQueued ) ); ?> · 尺寸索引 <?php echo esc_html( number_format_i18n( $imgDims ) ); ?>
+						<?php else : ?>
+							队列空闲 · 尺寸索引 <?php echo esc_html( number_format_i18n( $imgDims ) ); ?>
+						<?php endif; ?>
 					</div>
 				</article>
 			</section>
@@ -1397,7 +1457,7 @@ final class Admin {
 					<div class="ec-card-head">
 						<div>
 							<h2 class="ec-card-title">AI 接管认证密钥 (X-EvolutionCache-Key)</h2>
-							<p class="ec-card-desc">供外部 AI 代理、部署脚本与 CI/CD 无需 Cookie 即可安全调用全部 8 个管理端点。</p>
+							<p class="ec-card-desc">供外部 AI 代理、部署脚本与 CI/CD 无需 Cookie 即可安全调用全部 9 个管理端点。</p>
 						</div>
 					</div>
 					<div class="ec-card-body">
@@ -1454,11 +1514,11 @@ final class Admin {
 					</div>
 				</div>
 
-				<!-- Card 4C: 8 REST Endpoints Reference -->
+				<!-- Card 4C: 9 REST Endpoints Reference -->
 				<div class="ec-card">
 					<div class="ec-card-head">
 						<div>
-							<h2 class="ec-card-title">REST API 端点参考（8 个接口）</h2>
+							<h2 class="ec-card-title">REST API 端点参考（9 个接口）</h2>
 							<p class="ec-card-desc">支持 <code>X-EvolutionCache-Key</code>、WordPress Application Password 或登录态 Cookie + Nonce 鉴权。</p>
 						</div>
 					</div>
@@ -1495,12 +1555,17 @@ final class Admin {
 								<tr>
 									<td><span class="ec-method ec-method--get">GET</span></td>
 									<td><code><?php echo esc_html( $restWarmer ); ?></code></td>
-									<td>实时读取预热队列进度（<code>running</code> / <code>pending</code> / <code>done</code> / <code>skipped</code> / <code>failed</code>）</td>
+									<td>实时读取预热队列进度，并同步返回最新缓存磁盘统计（<code>stats</code>）与图片转码进度（<code>images</code>）</td>
 								</tr>
 								<tr>
 									<td><span class="ec-method ec-method--post">POST</span></td>
 									<td><code><?php echo esc_html( $restTick ); ?></code></td>
-									<td><code>{"budget":6,"clientWarmed":[]}</code> — 推进单次有界预热切片（支持签名回环与阻塞回环协同批处理）</td>
+									<td><code>{"budget":6,"clientWarmed":[]}</code> — 推进单次有界预热切片（预热空闲时协同推进图片队列，支持签名回环）</td>
+								</tr>
+								<tr>
+									<td><span class="ec-method ec-method--post">POST</span></td>
+									<td><code><?php echo esc_html( $restImgTick ); ?></code></td>
+									<td><code>{"budget":12,"async":false}</code> — 推进零 SQL 媒体库扫描与多断点 AVIF/WebP 转码切片（支持 30s HMAC 签名回环）</td>
 								</tr>
 								<tr>
 									<td><span class="ec-method ec-method--post">POST</span></td>

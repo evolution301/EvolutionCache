@@ -324,10 +324,42 @@
 		});
 	}
 
-	/* ---------- 4. Live Warmer Progress Polling & Autonomous Driver ---------- */
+	/* ---------- 4. Live Telemetry Polling & Autonomous Warmer / Image Driver ---------- */
+
+	function formatNum(val) {
+		var num = Math.max(0, parseInt(val, 10) || 0);
+		try {
+			return num.toLocaleString();
+		} catch (e) {
+			return String(num);
+		}
+	}
+
+	function formatBytes(bytes) {
+		var b = Math.max(0, Number(bytes) || 0);
+		if (b < 1024) {
+			return Math.round(b) + ' B';
+		}
+		var units = ['KB', 'MB', 'GB', 'TB'];
+		var val = b;
+		var uIdx = -1;
+		while (val >= 1024 && uIdx < units.length - 1) {
+			val /= 1024;
+			uIdx++;
+		}
+		var decimals = val >= 100 ? 0 : (val >= 10 ? 1 : 2);
+		try {
+			return Number(val.toFixed(decimals)).toLocaleString(undefined, {
+				minimumFractionDigits: 0,
+				maximumFractionDigits: decimals
+			}) + ' ' + units[uIdx];
+		} catch (e) {
+			return val.toFixed(decimals) + ' ' + units[uIdx];
+		}
+	}
 
 	function initWarmerPoll() {
-		var shouldStart = !!(cfg.warmerRunning || cfg.warmerPending || cfg.warmerHasRemaining || cfg.fcMsg === 'warming');
+		var shouldStart = !!(cfg.warmerRunning || cfg.warmerPending || cfg.warmerHasRemaining || cfg.imagesActive || cfg.fcMsg === 'warming');
 		if (!cfg.warmerUrl || !shouldStart) {
 			return;
 		}
@@ -340,14 +372,14 @@
 		}
 
 		var polls = 0;
-		var maxPolls = 180;
+		var maxPolls = 600;
 		var timerId = 0;
 		var inFlight = false;
 		var destroyed = false;
 		var errCount = 0;
 		var maxErrs = 5;
 		var initialUpdatedAt = parseInt(cfg.warmerUpdatedAt, 10) || 0;
-		var seenNewActivity = !!(cfg.warmerRunning || cfg.warmerPending || cfg.warmerHasRemaining);
+		var seenNewActivity = !!(cfg.warmerRunning || cfg.warmerPending || cfg.warmerHasRemaining || cfg.imagesActive);
 
 		function isSameOriginUrl(rawUrl) {
 			try {
@@ -448,6 +480,76 @@
 					' · ' + (i18n.failedLabel || '失败') + ' ' + failed +
 					' / ' + (i18n.totalLabel || '总计') + ' ' + total;
 			}
+
+			// Card 2: live cache storage breakdown.
+			if (d.stats && typeof d.stats === 'object') {
+				var filesEl = document.getElementById('ec-stat-files');
+				var bytesEl = document.getElementById('ec-stat-bytes');
+				var statMetaEl = document.getElementById('ec-stat-meta');
+				if (filesEl) {
+					filesEl.textContent = formatNum(d.stats.files) + ' ' + (i18n.filesUnit || '文件');
+				}
+				if (bytesEl) {
+					bytesEl.textContent = formatBytes(d.stats.bytes);
+				}
+				if (statMetaEl) {
+					statMetaEl.textContent =
+						(i18n.pagesLabel || '页面变体') + ' ' + formatNum(d.stats.pages) +
+						' (' + formatBytes(d.stats.page_bytes) + ') · ' +
+						(i18n.assetsLabel || '资产') + ' ' + formatNum(d.stats.assets) + ' · ' +
+						(i18n.criticalLabel || 'Critical') + ' ' + formatNum(d.stats.critical);
+				}
+			}
+
+			// Card 4: live image transcoding queue progress.
+			if (d.images && typeof d.images === 'object') {
+				var imgPillEl = document.getElementById('ec-img-pill');
+				var imgPillTextEl = document.getElementById('ec-img-pill-text');
+				var imgBarEl = document.getElementById('ec-img-bar');
+				var imgMetaEl = document.getElementById('ec-img-meta');
+
+				var imgQueued = Math.max(0, parseInt(d.images.queued, 10) || 0);
+				var imgDone = Math.max(0, parseInt(d.images.done, 10) || 0);
+				var imgTotal = d.images.total !== undefined
+					? Math.max(0, parseInt(d.images.total, 10) || 0)
+					: (imgDone + imgQueued);
+				var imgDims = Math.max(0, parseInt(d.images.dims_cached, 10) || 0);
+				var codecOk = !!(d.images.webp || d.images.avif);
+				var scanIncomplete = (d.images.scan_complete === false) && (cfg.imgOptEnabled !== false) && codecOk;
+				var imgActive = !!(imgQueued > 0 || d.images.running || scanIncomplete);
+				var imgPct = imgTotal > 0 ? Math.min(100, Math.max(0, Math.round((imgDone / imgTotal) * 100))) : 0;
+
+				if (imgPillEl) {
+					var pillCls = imgActive ? 'ec-pill--info' : (imgTotal > 0 ? 'ec-pill--ok' : 'ec-pill--muted');
+					imgPillEl.className = 'ec-pill ' + pillCls;
+				}
+				if (imgPillTextEl) {
+					imgPillTextEl.textContent = imgActive
+						? (i18n.imgRunning || '转码运行中')
+						: (imgTotal > 0 ? (i18n.imgReady || '转码就绪') : (i18n.imgIdle || '空闲'));
+				}
+				if (imgBarEl) {
+					imgBarEl.style.inlineSize = imgPct + '%';
+					imgBarEl.classList.toggle('ec-progress-bar--ok', !imgActive && imgTotal > 0 && imgPct >= 100);
+					var imgTrack = imgBarEl.parentElement;
+					if (imgTrack) {
+						imgTrack.setAttribute('aria-valuenow', String(imgPct));
+					}
+				}
+				if (imgMetaEl) {
+					if (imgTotal > 0) {
+						imgMetaEl.textContent =
+							(i18n.imgDoneLabel || '已完成') + ' ' + formatNum(imgDone) + ' / ' + formatNum(imgTotal) +
+							' (' + imgPct + '%) · ' +
+							(i18n.imgQueuedLabel || '待转') + ' ' + formatNum(imgQueued) + ' · ' +
+							(i18n.imgDimsLabel || '尺寸索引') + ' ' + formatNum(imgDims);
+					} else {
+						imgMetaEl.textContent =
+							(i18n.imgIdleMeta || '队列空闲') + ' · ' +
+							(i18n.imgDimsLabel || '尺寸索引') + ' ' + formatNum(imgDims);
+					}
+				}
+			}
 		}
 
 		function requestTickOrStatus(clientWarmed) {
@@ -539,10 +641,18 @@
 					}
 
 					inFlight = false;
-					if (data.running || data.pending || data.has_remaining || (cfg.fcMsg === 'warming' && !seenNewActivity && polls < 10)) {
+					var imgCodecOk = !!(data.images && (data.images.webp || data.images.avif));
+					var imagesStillActive = !!(
+						data.images && (
+							(parseInt(data.images.queued, 10) || 0) > 0 ||
+							data.images.running ||
+							(data.images.scan_complete === false && cfg.imgOptEnabled !== false && imgCodecOk)
+						)
+					);
+					if (data.running || data.pending || data.has_remaining || imagesStillActive || (cfg.fcMsg === 'warming' && !seenNewActivity && polls < 10)) {
 						timerId = window.setTimeout(function () {
 							step([]);
-						}, (data.pending || data.has_remaining) ? 500 : 1800);
+						}, (data.pending || data.has_remaining || imagesStillActive) ? 500 : 1800);
 					}
 				})
 				.catch(function () {

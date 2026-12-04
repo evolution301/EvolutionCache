@@ -30,8 +30,9 @@ rotates the internal SWR revalidation HMAC secret).
 | `/flush` | POST | Hard purge all cached pages; optional JSON body `{"assets": true}` also clears generated `assets/` |
 | `/purge` | POST | Targeted URL purge `{"urls": ["/path/", ...], "soft": false}` (max 100 same-site URLs/paths; collapses `/page/N/`; `soft: true` triggers SWR refresh) |
 | `/warm` | POST | Queue resumable sitemap warm-up; optional JSON body `{"limit": 100, "reset": true}` (does NOT mutate saved `warmer_limit`) |
-| `/warmer` | GET | Live cursor-based warmer progress (`running`, `pending`, `has_remaining`, `total`, `cursor`, `done`, `skipped`, `failed`, `loopback_blocked`, `cron_health`) |
-| `/warmer/tick` | POST | Execute one bounded autonomous warmer slice (`{"budget": 6, "async": false, "clientWarmed": [...]}`) or drive client-assisted warming when loopback is blocked (also accepts HMAC-signed internal loopback headers) |
+| `/warmer` | GET | Live cursor-based warmer progress (`running`, `pending`, `has_remaining`, `total`, `cursor`, `done`, `skipped`, `failed`, `loopback_blocked`, `cron_health`) + live `stats` and `images` telemetry |
+| `/warmer/tick` | POST | Execute one bounded autonomous warmer slice (`{"budget": 6, "async": false, "clientWarmed": [...]}`), piggyback-advance pending image transcoding when warmer is idle, or drive client-assisted warming when loopback is blocked (accepts HMAC-signed internal loopback headers) |
+| `/images/tick` | POST | Execute one bounded zero-SQL proactive `uploads/` scan + multi-breakpoint AVIF/WebP transcoding slice (`{"budget": 12, "async": false}`; also accepts 30s HMAC-signed `X-EC-Loopback-Ts` + `X-EC-Loopback-Sig` headers) |
 | `/critical-css` | POST | Push Mode B precomputed Critical CSS for a path: `{"path": "/", "css": "...", "mobile": false}` (sanitized, capped 64KB, soft-purges path) |
 | `/settings` | GET | Current settings (read-only; `api_key` is masked, never returned in plaintext) |
 
@@ -47,6 +48,8 @@ curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json"
 curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
      -d '{"limit":150,"reset":true}' https://example.com/wp-json/evolutioncache/v1/warm
 curl -H "X-EvolutionCache-Key: $KEY" https://example.com/wp-json/evolutioncache/v1/warmer
+curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"budget":12}' https://example.com/wp-json/evolutioncache/v1/images/tick
 curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
      -d '{"path":"/","css":"body{margin:0}","mobile":false}' https://example.com/wp-json/evolutioncache/v1/critical-css
 ```
@@ -105,7 +108,7 @@ includes/
   PurgeHooks.php          Per-request deduplicated shutdown smart/full invalidation
   ServerBridge.php        Hostinger/LiteSpeed X-LiteSpeed-* response-header synergy + WP purge actions
   Warmer.php              Cursor-resumable, SSRF-hardened, CDATA+hreflang multilingual async warmer
-  Rest.php                8 AI REST endpoints (/wp-json/evolutioncache/v1/* incl. POST /warmer/tick)
+  Rest.php                9 AI REST endpoints (/wp-json/evolutioncache/v1/* incl. POST /warmer/tick & POST /images/tick)
   Updater.php             Native WP GitHub Releases auto-updater (admin/cron/CLI only; zero frontend calls)
   Admin.php, Cli.php      4-tab Bento Admin UI (includes/Assets/admin.{css,js}) + toolbar dropdown + WP-CLI
   Assets/
@@ -141,7 +144,7 @@ tests/
    SHA-256 of normalized keys only; asset names are strictly basename-validated.
 3. **Capability + nonce on every mutating action** (`manage_options` + nonce / `X-EvolutionCache-Key`;
    dashboard actions use POST forms).
-4. **SSRF**: the warmer and SWR revalidator only request the site's own host, ports
+4. **SSRF**: the warmer, image loopback dispatcher, and SWR revalidator only request the site's own host, ports
    80/443, no redirects, and reject private/loopback IPs.
 5. **No eval / no SQL / no telemetry / no frontend external requests** — keep it that way (only `Updater.php` checks GitHub Releases strictly in wp-admin/WP-Cron/WP-CLI with zero telemetry and strict HTTPS GitHub allowlist, disableable via `github_updates=0`).
 6. The drop-in `advanced-cache.php` (and `includes/KeyNormalizer.php`) must never call

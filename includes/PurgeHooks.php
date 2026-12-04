@@ -22,6 +22,9 @@ final class PurgeHooks {
 	/** @var bool */
 	private static $pendingFull = false;
 
+	/** @var bool */
+	private static $pendingSoftAll = false;
+
 	/** @var string[] */
 	private static $pendingUrls = array();
 
@@ -43,7 +46,7 @@ final class PurgeHooks {
 		add_action( 'switch_theme', array( __CLASS__, 'queueFullFlush' ) );
 		add_action( 'activated_plugin', array( __CLASS__, 'queueFullFlush' ) );
 		add_action( 'deactivated_plugin', array( __CLASS__, 'queueFullFlush' ) );
-		add_action( 'upgrader_process_complete', array( __CLASS__, 'queueFullFlush' ) );
+		add_action( 'upgrader_process_complete', array( __CLASS__, 'onUpgraderComplete' ), 10, 2 );
 		add_action( 'customize_save_after', array( __CLASS__, 'queueFullFlush' ) );
 
 		// Elementor CSS/data clear & editor save invalidation.
@@ -260,6 +263,54 @@ final class PurgeHooks {
 		self::queueUrls( $urls );
 	}
 
+	/**
+	 * Handle WordPress upgrader completion without destructive cache wipes:
+	 *  - Ignore non-update actions and translation-only updates.
+	 *  - Skip EvolutionCache self-updates (`feathercache/feathercache.php` alone).
+	 *  - Soft-expire all cached pages for SWR refresh when smart mode + SWR > 0;
+	 *    fall back to hard full flush when purge_mode=full or cache_swr=0.
+	 *
+	 * @param mixed $upgrader
+	 * @param mixed $options
+	 */
+	public static function onUpgraderComplete( $upgrader = null, $options = array() ): void {
+		if ( is_array( $options ) ) {
+			if ( 'update' !== ( $options['action'] ?? '' ) || 'translation' === ( $options['type'] ?? '' ) ) {
+				return;
+			}
+			if ( 'plugin' === ( $options['type'] ?? '' ) ) {
+				$updated = array();
+				if ( isset( $options['plugins'] ) && is_array( $options['plugins'] ) ) {
+					foreach ( $options['plugins'] as $p ) {
+						if ( is_string( $p ) && '' !== trim( $p ) ) {
+							$updated[] = trim( $p );
+						}
+					}
+				} elseif ( isset( $options['plugin'] ) && is_string( $options['plugin'] ) && '' !== trim( $options['plugin'] ) ) {
+					$updated[] = trim( $options['plugin'] );
+				}
+				$updated  = array_values( array_unique( $updated ) );
+				$selfBase = class_exists( Updater::class ) ? Updater::pluginBasename() : 'feathercache/feathercache.php';
+				if ( 1 === count( $updated ) && $selfBase === $updated[0] ) {
+					return;
+				}
+			}
+		}
+
+		$sett = Options::all();
+		if ( ! self::isFullMode() && (int) ( $sett['cache_swr'] ?? 0 ) > 0 ) {
+			self::queueSoftFlushAll();
+			return;
+		}
+
+		self::queueFullFlush();
+	}
+
+	public static function queueSoftFlushAll(): void {
+		self::$pendingSoftAll = true;
+		self::bindShutdown();
+	}
+
 	public static function queueFullFlush(): void {
 		self::$pendingFull = true;
 		self::bindShutdown();
@@ -283,14 +334,24 @@ final class PurgeHooks {
 	 * Execute deduplicated purge once at shutdown.
 	 */
 	public static function dispatchShutdown(): void {
-		$full = self::$pendingFull;
-		$urls = array_values( array_unique( self::$pendingUrls ) );
+		$full    = self::$pendingFull;
+		$softAll = self::$pendingSoftAll;
+		$urls    = array_values( array_unique( self::$pendingUrls ) );
 
-		self::$pendingFull = false;
-		self::$pendingUrls = array();
+		self::$pendingFull    = false;
+		self::$pendingSoftAll = false;
+		self::$pendingUrls    = array();
 
 		if ( $full ) {
 			CacheStore::flush( false, ! defined( 'WP_UNINSTALL_PLUGIN' ) );
+			return;
+		}
+
+		if ( $softAll ) {
+			$expiredCount = CacheStore::softFlushAll();
+			if ( $expiredCount > 0 && ! defined( 'WP_UNINSTALL_PLUGIN' ) && class_exists( Warmer::class ) ) {
+				Warmer::requestWarm( 0, true );
+			}
 			return;
 		}
 

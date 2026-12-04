@@ -144,7 +144,7 @@ file_put_contents(
 /* ================================================================== */
 
 $defs = \FeatherCache\Options::defaults();
-check( 'options: version is 2.1.1', '2.1.1' === FEATHERCACHE_VERSION );
+check( 'options: version is 2.1.2', '2.1.2' === FEATHERCACHE_VERSION );
 check( 'options: default js_delay_timeout is 12000', 12000 === (int) $defs['js_delay_timeout'] );
 check( 'options: default cache_swr is 86400', 86400 === (int) $defs['cache_swr'] );
 check( 'options: default purge_mode is smart', 'smart' === $defs['purge_mode'] );
@@ -3493,6 +3493,351 @@ check(
 	&& true === ( $upgRes['had_old'] ?? false )
 	&& true === ( $upgRes['old_flushed'] ?? false )
 	&& true === ( $upgRes['guard_sched'] ?? false )
+);
+
+/* ================================================================== */
+/* 17. v2.1.2 Non-Destructive Upgrades, Image Engine & Live Telemetry  */
+/* ================================================================== */
+
+$GLOBALS['__home_base']                        = 'https://example.test';
+$GLOBALS['__options']['feathercache_settings'] = $sett;
+\FeatherCache\Dropin::install();
+\FeatherCache\Dropin::writeConfig();
+
+// 17.1 CacheStore::softFlushAll() expires .meta.json while preserving .html/.gz & pages count on disk.
+\FeatherCache\CacheStore::flush( true, false );
+$v212KeyD1 = 'https://example.test/v212-sofa-a/';
+$v212KeyD2 = 'https://example.test/v212-sofa-b/';
+$v212KeyM1 = 'https://example.test/v212-sofa-a/';
+\FeatherCache\CacheStore::writePage( $v212KeyD1, '<html><body>SOFA_A_DESKTOP</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/v212-sofa-a/' ) );
+\FeatherCache\CacheStore::writePage( $v212KeyD2, '<html><body>SOFA_B_DESKTOP</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/v212-sofa-b/' ) );
+\FeatherCache\CacheStore::writePage( $v212KeyM1, '<html><body>SOFA_A_MOBILE</body></html>', 3600, true, 'text/html; charset=UTF-8', array( 'url' => '/v212-sofa-a/' ) );
+
+$v212GenBefore   = \FeatherCache\Dropin::currentGeneration();
+$v212StatsBefore = \FeatherCache\CacheStore::stats();
+$v212MetaBefore  = \FeatherCache\CacheStore::readMeta( false, $v212KeyD1 );
+$v212FreshBefore = \FeatherCache\Warmer::isAlreadyFresh( $v212KeyD1, false, 3600, $v212GenBefore );
+
+$v212SoftCount1  = \FeatherCache\CacheStore::softFlushAll();
+$v212SoftCount2  = \FeatherCache\CacheStore::softFlushAll();
+$v212StatsAfter  = \FeatherCache\CacheStore::stats();
+$v212MetaAfterD1 = \FeatherCache\CacheStore::readMeta( false, $v212KeyD1 );
+$v212MetaAfterM1 = \FeatherCache\CacheStore::readMeta( true, $v212KeyM1 );
+$v212FreshAfter  = \FeatherCache\Warmer::isAlreadyFresh( $v212KeyD1, false, 3600, $v212GenBefore );
+
+check(
+	'v2.1.2/store: softFlushAll() expires .meta.json (exp < time() + soft=true) across d/ & m/ while keeping .html/.gz and stats()["pages"] intact',
+	3 === $v212StatsBefore['pages']
+	&& is_array( $v212MetaBefore ) && (int) ( $v212MetaBefore['exp'] ?? 0 ) > time() && true === $v212FreshBefore
+	&& 3 === $v212SoftCount1
+	&& 0 === $v212SoftCount2
+	&& 3 === $v212StatsAfter['pages']
+	&& $v212GenBefore === \FeatherCache\Dropin::currentGeneration()
+	&& is_array( $v212MetaAfterD1 ) && (int) $v212MetaAfterD1['exp'] < time() && ! empty( $v212MetaAfterD1['soft'] )
+	&& is_array( $v212MetaAfterM1 ) && (int) $v212MetaAfterM1['exp'] < time() && ! empty( $v212MetaAfterM1['soft'] )
+	&& is_file( \FeatherCache\CacheStore::pagePath( false, $v212KeyD1, false ) )
+	&& is_file( \FeatherCache\CacheStore::pagePath( false, $v212KeyD1, true ) )
+	&& is_file( \FeatherCache\CacheStore::pagePath( true, $v212KeyM1, false ) )
+	&& false === $v212FreshAfter
+);
+
+// 17.2 Updater::afterUpgrade() + Plugin::upgrade() (2.1.1 -> 2.1.2) preserve cached pages AND warmer cursor.
+\FeatherCache\CacheStore::writePage( $v212KeyD1, '<html><body>SOFA_A_FRESH</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/v212-sofa-a/' ) );
+$v212WarmerFile = \FeatherCache\CacheStore::root() . \FeatherCache\Warmer::QUEUE_FILE;
+file_put_contents(
+	$v212WarmerFile,
+	wp_json_encode(
+		array(
+			'items'      => array_fill( 0, 20, array( 'u' => 'https://example.test/p/', 'm' => false, 'r' => 0 ) ),
+			'cursor'     => 7,
+			'total'      => 20,
+			'done'       => 7,
+			'skipped'    => 0,
+			'failed'     => 0,
+			'running'    => false,
+			'pending'    => false,
+			'started_at' => time() - 30,
+			'updated_at' => time() - 5,
+		)
+	)
+);
+$GLOBALS['__scheduled'] = array();
+set_site_transient( \FeatherCache\Updater::CACHE_KEY, array( 'version' => '2.1.2' ), 3600 );
+\FeatherCache\Updater::afterUpgrade(
+	new \stdClass(),
+	array(
+		'action'  => 'update',
+		'type'    => 'plugin',
+		'plugins' => array( 'feathercache/feathercache.php' ),
+	)
+);
+$v212AfterSelfStats  = \FeatherCache\CacheStore::stats();
+$v212AfterSelfMeta   = \FeatherCache\CacheStore::readMeta( false, $v212KeyD1 );
+$v212AfterSelfWarmer = \FeatherCache\Warmer::status();
+$v212ImgCronSched    = false;
+foreach ( (array) $GLOBALS['__scheduled'] as $ev ) {
+	if ( isset( $ev['hook'] ) && \FeatherCache\Opt\ImageQueue::CRON_HOOK === $ev['hook'] ) {
+		$v212ImgCronSched = true;
+		break;
+	}
+}
+check(
+	'v2.1.2/updater: afterUpgrade() refreshes drop-in & config without wiping cached pages or resetting warmer cursor',
+	false === get_site_transient( \FeatherCache\Updater::CACHE_KEY )
+	&& \FeatherCache\Dropin::isOurs() && \FeatherCache\Dropin::isCurrentVersion()
+	&& 3 === $v212AfterSelfStats['pages']
+	&& is_array( $v212AfterSelfMeta ) && (int) $v212AfterSelfMeta['exp'] > time() && empty( $v212AfterSelfMeta['soft'] )
+	&& 7 === (int) $v212AfterSelfWarmer['cursor'] && 20 === (int) $v212AfterSelfWarmer['total']
+	&& $v212ImgCronSched
+);
+
+// Subprocess check: Plugin::upgrade() from 2.1.1 -> 2.1.2 keeps existing v2.1.x cached pages intact!
+$upg212Code = <<<'PHP'
+<?php
+require __DIR__ . '/../wp-stubs.php';
+function register_activation_hook( $f, $cb ) {}
+function register_deactivation_hook( $f, $cb ) {}
+if ( ! function_exists( 'is_admin' ) ) { function is_admin() { return true; } }
+if ( ! function_exists( 'plugin_basename' ) ) { function plugin_basename( $f ) { return 'feathercache/feathercache.php'; } }
+$GLOBALS['__options']['feathercache_version']  = '2.1.1';
+$GLOBALS['__options']['feathercache_settings'] = array( 'page_cache' => 1, 'warmer_enabled' => 1 );
+require dirname( __DIR__, 2 ) . '/feathercache.php';
+\FeatherCache\CacheStore::writePage( 'https://example.test/v211-kept/', '<html><body>KEPT_211</body></html>', 3600, false );
+$keptFile = \FeatherCache\CacheStore::pagePath( false, 'https://example.test/v211-kept/', false );
+\FeatherCache\Plugin::upgrade();
+echo wp_json_encode( array(
+	'version'    => get_option( 'feathercache_version' ),
+	'file_kept'  => is_file( $keptFile ),
+	'pages'      => \FeatherCache\CacheStore::stats()['pages'],
+) );
+PHP;
+$upg212Path = __DIR__ . '/tmp/v212-upgrade-sub.php';
+file_put_contents( $upg212Path, $upg212Code );
+$upg212Raw = @shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $upg212Path ) );
+@unlink( $upg212Path );
+$upg212Res = is_string( $upg212Raw ) ? json_decode( $upg212Raw, true ) : null;
+check(
+	'v2.1.2/upgrade: Plugin::upgrade() from 2.1.1 -> 2.1.2 preserves cached pages on disk without flushing',
+	is_array( $upg212Res )
+	&& '2.1.2' === ( $upg212Res['version'] ?? '' )
+	&& true === ( $upg212Res['file_kept'] ?? false )
+	&& (int) ( $upg212Res['pages'] ?? 0 ) >= 1
+);
+
+// 17.3 PurgeHooks::onUpgraderComplete() skips self-update, soft-flushes other updates when smart+SWR>0, and hard-flushes when SWR=0 or full mode.
+\FeatherCache\CacheStore::flush( false, false );
+\FeatherCache\CacheStore::writePage( $v212KeyD1, '<html><body>UPG_HOOK_A</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/v212-sofa-a/' ) );
+\FeatherCache\CacheStore::writePage( $v212KeyD2, '<html><body>UPG_HOOK_B</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/v212-sofa-b/' ) );
+$GLOBALS['__options']['feathercache_settings'] = array_merge( \FeatherCache\Options::defaults(), array( 'page_cache' => 1, 'purge_mode' => 'smart', 'cache_swr' => 86400 ) );
+
+// Self-update (both 'plugins' array and singular 'plugin') + translation + install must be ignored!
+\FeatherCache\PurgeHooks::onUpgraderComplete( null, array( 'action' => 'update', 'type' => 'plugin', 'plugins' => array( 'feathercache/feathercache.php' ) ) );
+\FeatherCache\PurgeHooks::onUpgraderComplete( null, array( 'action' => 'update', 'type' => 'plugin', 'plugin' => 'feathercache/feathercache.php' ) );
+\FeatherCache\PurgeHooks::onUpgraderComplete( null, array( 'action' => 'update', 'type' => 'translation' ) );
+\FeatherCache\PurgeHooks::onUpgraderComplete( null, array( 'action' => 'install', 'type' => 'plugin', 'plugin' => 'akismet/akismet.php' ) );
+\FeatherCache\PurgeHooks::dispatchShutdown();
+$v212SelfMeta = \FeatherCache\CacheStore::readMeta( false, $v212KeyD1 );
+check(
+	'v2.1.2/purgeHooks: onUpgraderComplete() ignores self-update, translation, and install without touching cached pages',
+	2 === \FeatherCache\CacheStore::stats()['pages']
+	&& is_array( $v212SelfMeta ) && (int) $v212SelfMeta['exp'] > time() && empty( $v212SelfMeta['soft'] )
+);
+
+// Third-party plugin update in smart mode with cache_swr > 0 -> softFlushAll() + background warm (pages stay >= 2!).
+@unlink( $v212WarmerFile );
+\FeatherCache\PurgeHooks::onUpgraderComplete( null, array( 'action' => 'update', 'type' => 'plugin', 'plugins' => array( 'woocommerce/woocommerce.php' ) ) );
+\FeatherCache\PurgeHooks::dispatchShutdown();
+$v212ThirdMeta   = \FeatherCache\CacheStore::readMeta( false, $v212KeyD1 );
+$v212ThirdWarmer = \FeatherCache\Warmer::status();
+check(
+	'v2.1.2/purgeHooks: third-party plugin update in smart+SWR mode soft-flushes (pages stay 2, exp < time()) and queues background warm',
+	2 === \FeatherCache\CacheStore::stats()['pages']
+	&& is_file( \FeatherCache\CacheStore::pagePath( false, $v212KeyD1, false ) )
+	&& is_array( $v212ThirdMeta ) && (int) $v212ThirdMeta['exp'] < time() && ! empty( $v212ThirdMeta['soft'] )
+	&& true === $v212ThirdWarmer['pending']
+);
+
+// Hard-flush fallback when cache_swr === 0 (even in smart mode) and when purge_mode === 'full'.
+\FeatherCache\CacheStore::writePage( $v212KeyD1, '<html><body>SWR_ZERO</body></html>', 3600, false );
+$GLOBALS['__options']['feathercache_settings'] = array_merge( \FeatherCache\Options::defaults(), array( 'page_cache' => 1, 'purge_mode' => 'smart', 'cache_swr' => 0 ) );
+\FeatherCache\PurgeHooks::onUpgraderComplete( null, array( 'action' => 'update', 'type' => 'plugin', 'plugins' => array( 'woocommerce/woocommerce.php' ) ) );
+\FeatherCache\PurgeHooks::dispatchShutdown();
+$v212SwrZeroPages = \FeatherCache\CacheStore::stats()['pages'];
+
+\FeatherCache\CacheStore::writePage( $v212KeyD1, '<html><body>FULL_MODE</body></html>', 3600, false );
+$GLOBALS['__options']['feathercache_settings'] = array_merge( \FeatherCache\Options::defaults(), array( 'page_cache' => 1, 'purge_mode' => 'full', 'cache_swr' => 86400 ) );
+\FeatherCache\PurgeHooks::onUpgraderComplete( null, array( 'action' => 'update', 'type' => 'theme', 'themes' => array( 'generatepress' ) ) );
+\FeatherCache\PurgeHooks::dispatchShutdown();
+$v212FullModePages = \FeatherCache\CacheStore::stats()['pages'];
+
+check(
+	'v2.1.2/purgeHooks: onUpgraderComplete() falls back to hard flush when cache_swr=0 or purge_mode=full',
+	0 === $v212SwrZeroPages && 0 === $v212FullModePages
+);
+$GLOBALS['__options']['feathercache_settings'] = $sett;
+
+// 17.4 ImageQueue: 2500 cap, processBatch() legacy behavior, zero-SQL discoverUploads() + tick() + verifySignedLoopback().
+\FeatherCache\CacheStore::flush( true, false );
+\FeatherCache\Dropin::writeConfig();
+\FeatherCache\Opt\ImageQueue::resetRuntimeCache();
+
+$v212EmptyBatch = \FeatherCache\Opt\ImageQueue::processBatch();
+check(
+	'v2.1.2/imgQueue: QUEUE_MAX_ITEMS is 2500 and direct processBatch() keeps legacy no-auto-scan behavior on empty queue',
+	2500 === \FeatherCache\Opt\ImageQueue::QUEUE_MAX_ITEMS
+	&& 0 === $v212EmptyBatch['processed']
+	&& ! file_exists( \FeatherCache\CacheStore::root() . '.img-queue.json' )
+);
+
+// Populate uploads/ with valid >4KB content images + thumbnails/tiny/cache exclusions.
+$v212UpSub = WP_CONTENT_DIR . '/uploads/2026/12';
+@mkdir( $v212UpSub, 0755, true );
+@mkdir( WP_CONTENT_DIR . '/uploads/cache', 0755, true );
+file_put_contents( $v212UpSub . '/sofa-main.png', fc_make_png( 900, 600 ) . str_repeat( "\x00", 5000 ) );
+file_put_contents( $v212UpSub . '/chair-detail.png', fc_make_png( 700, 500 ) . str_repeat( "\x00", 5000 ) );
+file_put_contents( $v212UpSub . '/sofa-main-150x150.png', fc_make_png( 150, 150 ) . str_repeat( "\x00", 5000 ) );
+file_put_contents( $v212UpSub . '/sofa-main-300x300.png', fc_make_png( 300, 300 ) . str_repeat( "\x00", 5000 ) );
+file_put_contents( $v212UpSub . '/tiny-icon.png', fc_make_png( 16, 16 ) );
+file_put_contents( WP_CONTENT_DIR . '/uploads/cache/ignored-cache.png', fc_make_png( 600, 400 ) . str_repeat( "\x00", 5000 ) );
+
+$v212PendingBeforeScan = \FeatherCache\Opt\ImageQueue::hasPendingWork();
+$v212Disc1             = \FeatherCache\Opt\ImageQueue::discoverUploads( 600, 250, true );
+$v212Disc2Ttl          = \FeatherCache\Opt\ImageQueue::discoverUploads( 600, 250, false );
+$v212ImgStMid          = \FeatherCache\Opt\ImageQueue::status();
+$v212RawQ              = json_decode( (string) @file_get_contents( \FeatherCache\CacheStore::root() . '.img-queue.json' ), true );
+$v212QueuedSrcs        = array();
+foreach ( (array) ( $v212RawQ['items'] ?? array() ) as $it ) {
+	$v212QueuedSrcs[] = (string) ( $it['src'] ?? '' );
+}
+$v212HasThumbOrCache = false;
+foreach ( $v212QueuedSrcs as $uSrc ) {
+	if ( false !== strpos( $uSrc, '150x150' ) || false !== strpos( $uSrc, '300x300' ) || false !== strpos( $uSrc, 'tiny-icon' ) || false !== strpos( $uSrc, '/cache/' ) ) {
+		$v212HasThumbOrCache = true;
+	}
+}
+check(
+	'v2.1.2/imgQueue: discoverUploads() proactively scans uploads/ with zero SQL, skips thumbs/<4KB/cache, and short-circuits within 1h TTL',
+	true === $v212PendingBeforeScan
+	&& $v212Disc1['enqueued'] >= 2
+	&& true === $v212Disc1['scan_complete']
+	&& 0 === $v212Disc2Ttl['scanned'] && 0 === $v212Disc2Ttl['enqueued'] && true === $v212Disc2Ttl['scan_complete']
+	&& false === $v212HasThumbOrCache
+	&& $v212ImgStMid['queued'] >= 2
+	&& $v212ImgStMid['total'] === ( $v212ImgStMid['done'] + $v212ImgStMid['queued'] )
+	&& true === $v212ImgStMid['scan_complete']
+);
+
+if ( \FeatherCache\Opt\ImageQueue::supportsFormat( 'webp' ) || \FeatherCache\Opt\ImageQueue::supportsFormat( 'avif' ) ) {
+	$v212TickAfter = \FeatherCache\Opt\ImageQueue::tick( 25, 12.0, true );
+	check(
+		'v2.1.2/imgQueue: tick() drains discovered queue to 100% (queued=0, done>=2, pct=100, hasPendingWork=false)',
+		0 === $v212TickAfter['queued']
+		&& $v212TickAfter['done'] >= 2
+		&& $v212TickAfter['total'] === $v212TickAfter['done']
+		&& 100 === $v212TickAfter['pct']
+		&& false === \FeatherCache\Opt\ImageQueue::hasPendingWork()
+	);
+}
+
+// Verify 30s HMAC signed loopback validator on ImageQueue & Rest::checkImagesTickPermission().
+$v212CfgJson  = json_decode( (string) @file_get_contents( \FeatherCache\Dropin::configPath() ), true );
+$v212RvSecret = (string) ( $v212CfgJson['rv_secret'] ?? \FeatherCache\Options::ensureApiKey() );
+$v212NowTs    = (string) time();
+$v212ValidSig = hash_hmac( 'sha256', $v212NowTs . '|images_tick', $v212RvSecret );
+$v212OldTs    = (string) ( time() - 35 );
+$v212OldSig   = hash_hmac( 'sha256', $v212OldTs . '|images_tick', $v212RvSecret );
+$v212FutTs    = (string) ( time() + 35 );
+$v212FutSig   = hash_hmac( 'sha256', $v212FutTs . '|images_tick', $v212RvSecret );
+$v212WrongCtx = hash_hmac( 'sha256', $v212NowTs . '|warmer_tick', $v212RvSecret );
+
+check(
+	'v2.1.2/hmac: verifySignedLoopback() accepts valid 30s HMAC and rejects expired, future, non-digit, and wrong-context signatures',
+	true === \FeatherCache\Opt\ImageQueue::verifySignedLoopback( $v212NowTs, $v212ValidSig )
+	&& false === \FeatherCache\Opt\ImageQueue::verifySignedLoopback( $v212OldTs, $v212OldSig )
+	&& false === \FeatherCache\Opt\ImageQueue::verifySignedLoopback( $v212FutTs, $v212FutSig )
+	&& false === \FeatherCache\Opt\ImageQueue::verifySignedLoopback( 'notanumber', $v212ValidSig )
+	&& false === \FeatherCache\Opt\ImageQueue::verifySignedLoopback( $v212NowTs, $v212WrongCtx )
+	&& false === \FeatherCache\Opt\ImageQueue::verifySignedLoopback( $v212NowTs, '0000' )
+);
+
+// 17.5 REST live telemetry (GET /warmer, POST /warmer/tick piggyback, POST /images/tick) + Admin 4-card IDs & 9 endpoints.
+$GLOBALS['__can_manage'] = false;
+$v212SignedImgReq = new class( $v212NowTs, $v212ValidSig ) {
+	private $ts;
+	private $sig;
+	public function __construct( $ts, $sig ) { $this->ts = $ts; $this->sig = $sig; }
+	public function get_header( $n ) {
+		$l = strtolower( $n );
+		if ( 'x-ec-loopback-ts' === $l ) { return $this->ts; }
+		if ( 'x-ec-loopback-sig' === $l ) { return $this->sig; }
+		return '';
+	}
+	public function get_param( $n ) { return 'budget' === $n ? 5 : null; }
+};
+$v212BadImgReq = new class( $v212OldTs, $v212OldSig ) {
+	private $ts;
+	private $sig;
+	public function __construct( $ts, $sig ) { $this->ts = $ts; $this->sig = $sig; }
+	public function get_header( $n ) {
+		$l = strtolower( $n );
+		if ( 'x-ec-loopback-ts' === $l ) { return $this->ts; }
+		if ( 'x-ec-loopback-sig' === $l ) { return $this->sig; }
+		return '';
+	}
+};
+check(
+	'v2.1.2/rest: checkImagesTickPermission() authorizes valid 30s loopback headers and blocks expired/unauthenticated calls',
+	true === \FeatherCache\Rest::checkImagesTickPermission( $v212SignedImgReq )
+	&& false === \FeatherCache\Rest::checkImagesTickPermission( $v212BadImgReq )
+	&& false === \FeatherCache\Rest::checkImagesTickPermission( null )
+);
+$GLOBALS['__can_manage'] = true;
+
+// Enqueue one fresh image while warmer is idle, then verify Rest::warmerTick($req) piggybacks ImageQueue::tick() and returns live stats + images!
+$v212PiggyImg = $v212UpSub . '/piggyback-test.png';
+file_put_contents( $v212PiggyImg, fc_make_png( 640, 480 ) . str_repeat( "\x00", 5000 ) );
+\FeatherCache\Opt\ImageQueue::resetRuntimeCache();
+\FeatherCache\Opt\ImageQueue::enqueue( $home . '/wp-content/uploads/2026/12/piggyback-test.png', $v212PiggyImg, 'https://example.test/' );
+@unlink( $v212WarmerFile );
+
+$v212WarmerGet  = \FeatherCache\Rest::warmer();
+$v212QueuedPre  = (int) ( $v212WarmerGet['images']['queued'] ?? 0 );
+$v212WarmerTick = \FeatherCache\Rest::warmerTick( new class { public function get_param( $n ) { return null; } } );
+$v212ImgTickRes = \FeatherCache\Rest::imagesTick( $v212SignedImgReq );
+$v212RestStatus = \FeatherCache\Rest::status();
+
+check(
+	'v2.1.2/rest: GET /warmer, POST /warmer/tick (idle piggyback), POST /images/tick, and GET /status return live stats + images & 9 endpoints',
+	isset( $v212WarmerGet['stats']['pages'], $v212WarmerGet['images']['total'], $v212WarmerGet['images']['pct'] )
+	&& $v212QueuedPre >= 1
+	&& isset( $v212WarmerTick['stats']['pages'], $v212WarmerTick['images']['queued'] )
+	&& ( ! ( \FeatherCache\Opt\ImageQueue::supportsFormat( 'webp' ) || \FeatherCache\Opt\ImageQueue::supportsFormat( 'avif' ) ) || 0 === (int) $v212WarmerTick['images']['queued'] )
+	&& isset( $v212ImgTickRes['images']['pct'], $v212ImgTickRes['stats']['files'] )
+	&& isset( $v212RestStatus['endpoints']['images_tick'] )
+	&& 9 === count( $v212RestStatus['endpoints'] )
+);
+
+// Render Admin UI in v2.1.2 and verify live telemetry DOM hooks + 9 REST endpoint rows + zero dup IDs.
+ob_start();
+\FeatherCache\Admin::render();
+$v212AdminHtml = (string) ob_get_clean();
+preg_match_all( '/<table class="ec-api-table">.*?<tbody>(.*?)<\/tbody>/s', $v212AdminHtml, $v212ApiTbody );
+$v212ApiRows = isset( $v212ApiTbody[1][0] ) ? substr_count( $v212ApiTbody[1][0], '<tr>' ) : 0;
+preg_match_all( '/\bid="([^"]+)"/', $v212AdminHtml, $v212Ids );
+$v212DupIds = array_diff_assoc( $v212Ids[1], array_unique( $v212Ids[1] ) );
+
+check(
+	'v2.1.2/admin: renders #ec-stat-{files,bytes,meta}, #ec-img-{pill,bar,meta}, 9 REST API table rows, and zero duplicate HTML IDs',
+	false !== strpos( $v212AdminHtml, 'id="ec-stat-files"' )
+	&& false !== strpos( $v212AdminHtml, 'id="ec-stat-bytes"' )
+	&& false !== strpos( $v212AdminHtml, 'id="ec-stat-meta"' )
+	&& false !== strpos( $v212AdminHtml, 'id="ec-img-pill"' )
+	&& false !== strpos( $v212AdminHtml, 'id="ec-img-pill-text"' )
+	&& false !== strpos( $v212AdminHtml, 'id="ec-img-bar"' )
+	&& false !== strpos( $v212AdminHtml, 'id="ec-img-meta"' )
+	&& false !== strpos( $v212AdminHtml, '/evolutioncache/v1/images/tick' )
+	&& 9 === $v212ApiRows
+	&& empty( $v212DupIds )
 );
 
 // Clean up all M1 test globals before end-of-suite serve-test.php seed.

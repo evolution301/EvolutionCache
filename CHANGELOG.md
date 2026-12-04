@@ -3,6 +3,21 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.1.2] - 2026-12-04
+
+### Added / 新增
+- **Zero-SQL Proactive Media Scanner & Autonomous Image Transcoding (`Opt\ImageQueue` + `POST /images/tick`)**:
+  - Raised `ImageQueue::QUEUE_MAX_ITEMS` from `300` to `2500` and added `ImageQueue::discoverUploads()` (resumable filesystem cursor over `uploads/`, skipping tiny thumbnails, strictly zero `$wpdb`/SQL) so media libraries transcode into multi-breakpoint AVIF/WebP proactively without waiting for cold visitor traffic.
+  - Added autonomous `ImageQueue::tick()`, post-response FastCGI/LiteSpeed zero-TTFB slice (`maybeRunPostResponseSlice`), 30s-window HMAC-SHA256 signed loopback chaining (`X-EC-Loopback-Ts` + `X-EC-Loopback-Sig`) with exponential cooldown, and the 9th REST endpoint `POST /wp-json/evolutioncache/v1/images/tick`.
+- **Live 4-Card Admin UI Telemetry (`Rest`, `Admin`, `includes/Assets/admin.{js,css}`)**:
+  - Enriched `GET /warmer` and `POST /warmer/tick` with live `stats` (`CacheStore::stats()`) and `images` (`Opt\ImageQueue::status()`) payloads while keeping 100% of existing top-level warmer keys intact.
+  - Upgraded Card 2 (`缓存磁盘占用`) and Card 4 (`图片编解码与队列`, now with status pill + progress bar + completion percentage) to update live alongside Card 3 (`断点游标预热`), and added idle-warmer piggyback image ticks so an open Admin UI advances image transcoding even on `DISABLE_WP_CRON` / loopback-blocked hosts.
+
+### Fixed / 修复
+- **Non-destructive plugin upgrades & SWR `softFlushAll()` (`CacheStore`, `Updater`, `PurgeHooks`, `feathercache.php`)**:
+  - Removed destructive `CacheStore::flush()` from `Updater::afterUpgrade()` and `Plugin::upgrade()` (`< 2.1.2`) so self-updating EvolutionCache preserves 100% of cached pages on disk and keeps the warmer cursor intact.
+  - Replaced blanket `upgrader_process_complete -> queueFullFlush` with `PurgeHooks::onUpgraderComplete()`: ignores translation updates and EvolutionCache self-updates, and uses `CacheStore::softFlushAll()` (expiring `.meta.json` `exp` while keeping `.html`/`.gz`/`.br` on disk for instant SWR hits + background refresh) when third-party plugins/themes update under `purge_mode=smart` and `cache_swr > 0`.
+
 ## [2.1.1] - 2026-12-04
 
 ### Fixed / 修复

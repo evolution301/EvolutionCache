@@ -81,6 +81,16 @@ final class Rest {
 
 		register_rest_route(
 			'evolutioncache/v1',
+			'/images/tick',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => array( __CLASS__, 'checkImagesTickPermission' ),
+				'callback'            => array( __CLASS__, 'imagesTick' ),
+			)
+		);
+
+		register_rest_route(
+			'evolutioncache/v1',
 			'/critical-css',
 			array(
 				'methods'             => 'POST',
@@ -152,6 +162,48 @@ final class Rest {
 	}
 
 	/**
+	 * Authorize /images/tick via manage_options / X-EvolutionCache-Key OR a valid
+	 * HMAC-SHA256 signed loopback header pair within a 30s replay window.
+	 *
+	 * @param \WP_REST_Request|null $request
+	 */
+	public static function checkImagesTickPermission( $request = null ): bool {
+		if ( self::canManage( $request ) ) {
+			return true;
+		}
+		$ts  = '';
+		$sig = '';
+		if ( is_object( $request ) && method_exists( $request, 'get_header' ) ) {
+			$ts  = (string) $request->get_header( 'x-ec-loopback-ts' );
+			$sig = (string) $request->get_header( 'x-ec-loopback-sig' );
+		}
+		if ( '' === $ts && isset( $_SERVER['HTTP_X_EC_LOOPBACK_TS'] ) ) {
+			$ts = (string) $_SERVER['HTTP_X_EC_LOOPBACK_TS'];
+		}
+		if ( '' === $sig && isset( $_SERVER['HTTP_X_EC_LOOPBACK_SIG'] ) ) {
+			$sig = (string) $_SERVER['HTTP_X_EC_LOOPBACK_SIG'];
+		}
+		return class_exists( '\\FeatherCache\\Opt\\ImageQueue' )
+			&& method_exists( Opt\ImageQueue::class, 'verifySignedLoopback' )
+			&& Opt\ImageQueue::verifySignedLoopback( $ts, $sig );
+	}
+
+	/**
+	 * Enrich warmer telemetry with live cache storage breakdown and image queue state
+	 * while keeping 100% of existing top-level warmer keys intact.
+	 *
+	 * @param array<string,mixed> $warmerStatus
+	 * @return array<string,mixed>
+	 */
+	private static function attachLiveTelemetry( array $warmerStatus ): array {
+		$warmerStatus['stats']  = CacheStore::stats();
+		$warmerStatus['images'] = ( class_exists( '\\FeatherCache\\Opt\\ImageQueue' ) && method_exists( Opt\ImageQueue::class, 'status' ) )
+			? Opt\ImageQueue::status()
+			: array();
+		return $warmerStatus;
+	}
+
+	/**
 	 * GET /evolutioncache/v1/status
 	 */
 	public static function status() {
@@ -200,6 +252,7 @@ final class Rest {
 					'warm'         => rest_url( 'evolutioncache/v1/warm' ),
 					'warmer'       => rest_url( 'evolutioncache/v1/warmer' ),
 					'warmer_tick'  => rest_url( 'evolutioncache/v1/warmer/tick' ),
+					'images_tick'  => rest_url( 'evolutioncache/v1/images/tick' ),
 					'critical_css' => rest_url( 'evolutioncache/v1/critical-css' ),
 					'settings'     => rest_url( 'evolutioncache/v1/settings' ),
 				),
@@ -333,10 +386,10 @@ final class Rest {
 	}
 
 	/**
-	 * GET /evolutioncache/v1/warmer — live cursor progress.
+	 * GET /evolutioncache/v1/warmer — live cursor progress + storage & image telemetry.
 	 */
 	public static function warmer() {
-		return rest_ensure_response( Warmer::status() );
+		return rest_ensure_response( self::attachLiveTelemetry( Warmer::status() ) );
 	}
 
 	/**
@@ -398,7 +451,84 @@ final class Rest {
 
 		$st = Warmer::tick( $budget, $clientWarmed );
 		unset( $st['lock_busy'] );
-		return rest_ensure_response( $st );
+
+		if ( is_object( $request )
+			&& empty( $st['has_remaining'] )
+			&& empty( $st['pending'] )
+			&& empty( $st['running'] )
+			&& class_exists( '\\FeatherCache\\Opt\\ImageQueue' )
+			&& method_exists( Opt\ImageQueue::class, 'hasPendingWork' )
+			&& Opt\ImageQueue::hasPendingWork()
+			&& method_exists( Opt\ImageQueue::class, 'tick' ) ) {
+			Opt\ImageQueue::tick( 3, 3.0, true );
+			return rest_ensure_response( self::attachLiveTelemetry( Warmer::status() ) );
+		}
+
+		return rest_ensure_response( self::attachLiveTelemetry( $st ) );
+	}
+
+	/**
+	 * POST /evolutioncache/v1/images/tick — execute one bounded proactive uploads
+	 * discovery + multi-breakpoint AVIF/WebP transcoding slice.
+	 *
+	 * @param \WP_REST_Request|null $request
+	 */
+	public static function imagesTick( $request = null ) {
+		$budget = 12;
+		$async  = false;
+
+		if ( is_object( $request ) && method_exists( $request, 'get_param' ) ) {
+			$rawBudget = $request->get_param( 'budget' );
+			if ( null !== $rawBudget && '' !== $rawBudget ) {
+				$budget = min( 20, max( 1, absint( $rawBudget ) ) );
+			}
+			$async = (bool) $request->get_param( 'async' );
+		}
+
+		if ( $async && 'cli-server' !== PHP_SAPI && 'cli' !== PHP_SAPI
+			&& ( function_exists( 'litespeed_finish_request' ) || function_exists( 'fastcgi_finish_request' ) ) ) {
+			if ( function_exists( 'ignore_user_abort' ) ) {
+				@ignore_user_abort( true );
+			}
+			$payload = (string) wp_json_encode( array( 'accepted' => true ) );
+			if ( ! headers_sent() ) {
+				if ( function_exists( 'status_header' ) ) {
+					status_header( 200 );
+				}
+				header( 'Content-Type: application/json; charset=utf-8' );
+				header( 'Content-Length: ' . strlen( $payload ) );
+				header( 'Connection: close' );
+			}
+			echo $payload;
+			if ( function_exists( 'ob_get_level' ) ) {
+				while ( ob_get_level() > 0 ) {
+					@ob_end_flush();
+				}
+			}
+			@flush();
+			if ( function_exists( 'litespeed_finish_request' ) ) {
+				@litespeed_finish_request();
+			} elseif ( function_exists( 'fastcgi_finish_request' ) ) {
+				@fastcgi_finish_request();
+			}
+			if ( class_exists( '\\FeatherCache\\Opt\\ImageQueue' ) && method_exists( Opt\ImageQueue::class, 'tick' ) ) {
+				Opt\ImageQueue::tick( $budget, 12.0, true );
+			}
+			exit;
+		}
+
+		if ( class_exists( '\\FeatherCache\\Opt\\ImageQueue' ) && method_exists( Opt\ImageQueue::class, 'tick' ) ) {
+			Opt\ImageQueue::tick( $budget, 8.0, true );
+		} elseif ( class_exists( '\\FeatherCache\\Opt\\ImageQueue' ) && method_exists( Opt\ImageQueue::class, 'processBatch' ) ) {
+			Opt\ImageQueue::processBatch( $budget, 8.0 );
+		}
+
+		return rest_ensure_response(
+			array(
+				'images' => ( class_exists( '\\FeatherCache\\Opt\\ImageQueue' ) && method_exists( Opt\ImageQueue::class, 'status' ) ) ? Opt\ImageQueue::status() : array(),
+				'stats'  => CacheStore::stats(),
+			)
+		);
 	}
 
 	/**

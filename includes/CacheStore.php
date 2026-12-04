@@ -197,10 +197,13 @@ final class CacheStore {
 		}
 
 		// 4. Write metadata JSON LAST so concurrent readers never observe missing body files.
-		$meta = array(
+		$now        = time();
+		$clampedTtl = max( 60, $ttl );
+		$meta       = array(
 			'v'             => 3,
-			't'             => time(),
-			'ttl'           => max( 60, $ttl ),
+			't'             => $now,
+			'ttl'           => $clampedTtl,
+			'exp'           => $now + $clampedTtl,
 			'swr'           => max( 0, (int) $sett['cache_swr'] ),
 			'g'             => Dropin::currentGeneration(),
 			'ct'            => substr( str_replace( array( "\r", "\n" ), '', $contentType ), 0, 100 ),
@@ -264,9 +267,71 @@ final class CacheStore {
 		if ( ! is_array( $meta ) ) {
 			return false;
 		}
+		$meta['exp']  = time() - 1;
 		$meta['soft'] = true;
 		$encoded      = wp_json_encode( $meta );
 		return is_string( $encoded ) && self::atomicWrite( $metaFile, $encoded );
+	}
+
+	/**
+	 * Soft-expire all cached pages in d/ and m/ by setting exp = time() - 1 (and soft = true)
+	 * in .meta.json while keeping .html/.html.gz/.html.br intact on disk so visitors receive
+	 * zero-downtime SWR hits and stats()['pages'] never drops to 0 during background refresh.
+	 *
+	 * Never bumps drop-in generation, deletes page body files, or resets warmer cursor.
+	 */
+	public static function softFlushAll(): int {
+		$now     = time();
+		$expired = 0;
+
+		foreach ( array( 'd', 'm' ) as $view ) {
+			$dir = self::root() . $view;
+			if ( ! is_dir( $dir ) ) {
+				continue;
+			}
+			try {
+				$it = new \RecursiveIteratorIterator(
+					new \RecursiveDirectoryIterator( $dir, \FilesystemIterator::SKIP_DOTS )
+				);
+				foreach ( $it as $f ) {
+					if ( ! $f->isFile() || $f->isLink() ) {
+						continue;
+					}
+					$base = $f->getFilename();
+					if ( strlen( $base ) <= 10 || '.' === $base[0] || '.meta.json' !== substr( $base, -10 ) ) {
+						continue;
+					}
+					$metaPath = $f->getPathname();
+					$raw      = @file_get_contents( $metaPath );
+					if ( ! is_string( $raw ) || '' === $raw ) {
+						continue;
+					}
+					$meta = json_decode( $raw, true );
+					if ( ! is_array( $meta ) ) {
+						continue;
+					}
+					$curExp = isset( $meta['exp'] )
+						? (int) $meta['exp']
+						: ( (int) ( $meta['t'] ?? 0 ) + max( 60, (int) ( $meta['ttl'] ?? 3600 ) ) );
+					if ( $curExp >= $now ) {
+						$meta['exp']  = $now - 1;
+						$meta['soft'] = true;
+						$encoded      = wp_json_encode( $meta );
+						if ( is_string( $encoded ) && self::atomicWrite( $metaPath, $encoded ) ) {
+							$expired++;
+						}
+					}
+				}
+			} catch ( \Throwable $e ) { // phpcs:ignore
+				continue;
+			}
+		}
+
+		if ( class_exists( ServerBridge::class ) ) {
+			ServerBridge::purgeAll();
+		}
+
+		return $expired;
 	}
 
 	/**

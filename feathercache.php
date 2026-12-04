@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       EvolutionCache
  * Description:       面向现代 AI 建站 WordPress 的轻量级整页缓存与双 100 前端加速引擎（纯体分离 Brotli/Gzip + SWR + LiteSpeed 联动 + CSS/JS/LCP/字体/Section 优化）。Fail-open 设计，零第三方依赖、零外网请求、零遥测。
- * Version:           2.1.1
+ * Version:           2.1.2
  * Update URI:        https://github.com/evolution301/EvolutionCache
  * Requires at least: 5.8
  * Requires PHP:      7.4
@@ -16,7 +16,7 @@ namespace FeatherCache;
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'FEATHERCACHE_VERSION', '2.1.1' );
+define( 'FEATHERCACHE_VERSION', '2.1.2' );
 define( 'FEATHERCACHE_FILE', __FILE__ );
 define( 'FEATHERCACHE_DIR', __DIR__ . '/' );
 define( 'FEATHERCACHE_CACHE_DIR', WP_CONTENT_DIR . '/cache/feathercache/' );
@@ -171,6 +171,9 @@ final class Plugin {
 
 		// Zero-TTFB post-response warmer slice after output buffer flush & PurgeHooks::dispatchShutdown().
 		add_action( 'shutdown', array( Warmer::class, 'maybeRunPostResponseTick' ), 999 );
+		if ( class_exists( Opt\ImageQueue::class ) && method_exists( Opt\ImageQueue::class, 'maybeRunPostResponseSlice' ) ) {
+			add_action( 'shutdown', array( Opt\ImageQueue::class, 'maybeRunPostResponseSlice' ), 1000 );
+		}
 	}
 
 	public static function ensureCronGuard(): void {
@@ -192,6 +195,9 @@ final class Plugin {
 		Dropin::install();
 		Warmer::syncSchedule();
 		self::ensureCronGuard();
+		if ( class_exists( Opt\ImageQueue::class ) && method_exists( Opt\ImageQueue::class, 'scheduleAutoTick' ) ) {
+			Opt\ImageQueue::scheduleAutoTick();
+		}
 
 		update_option( 'feathercache_activated_at', time(), false );
 		update_option( 'feathercache_version', FEATHERCACHE_VERSION, false );
@@ -274,6 +280,16 @@ final class Plugin {
 			CacheStore::flush( false );
 			Warmer::syncSchedule();
 			self::ensureCronGuard();
+		}
+
+		if ( ! is_string( $stored ) || version_compare( $stored, '2.1.2', '<' ) ) {
+			Dropin::install();
+			Dropin::writeConfig();
+			Warmer::syncSchedule();
+			self::ensureCronGuard();
+			if ( class_exists( Opt\ImageQueue::class ) && method_exists( Opt\ImageQueue::class, 'scheduleAutoTick' ) ) {
+				Opt\ImageQueue::scheduleAutoTick();
+			}
 		}
 
 		if ( ! get_option( 'feathercache_activated_at', 0 ) ) {

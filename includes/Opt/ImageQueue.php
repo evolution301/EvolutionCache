@@ -3,16 +3,17 @@
  * Asynchronous multi-breakpoint WebP/AVIF image transcoding queue and cached
  * dimension registry.
  *
- * Key v2.0 invariants:
+ * Key v2.1.2 invariants:
  *  - ZERO synchronous image transcoding during live HTML ob_start() requests
  *    (O(1) file_exists() lookup only; cold cache TTFB never blocks on GD/Imagick).
+ *  - Zero-SQL proactive uploads/ media scanner with persisted cursor & 1h TTL.
+ *  - Autonomous self-driving tick() with 30s HMAC-signed non-blocking loopback
+ *    chaining (15m -> 1h -> 6h failure cooldown) + zero-TTFB post-response slice.
  *  - Real 4x4 magic-byte format capability self-test (defeats broken shared-host
  *    PHP builds where function_exists('imageavif') is true without libavif).
  *  - OOM protection: estimates decoded RGBA RAM (w * h * 5) and skips any source
  *    exceeding 60% of available PHP memory_limit.
  *  - Retry cap: blacklists failing source images after 2 failed attempts.
- *  - Batch budget: max 5 images / 8 seconds per cron tick; calls PurgeIndex soft
- *    SWR invalidation on affected pages once variants land.
  *  - Cached intrinsic dimensions for both raster images (getimagesize) and local
  *    SVGs (viewBox/width/height).
  *
@@ -22,7 +23,11 @@
 namespace FeatherCache\Opt;
 
 use FeatherCache\CacheStore;
+use FeatherCache\Dropin;
+use FeatherCache\KeyNormalizer;
+use FeatherCache\Options;
 use FeatherCache\PurgeIndex;
+use FeatherCache\Warmer;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -41,11 +46,20 @@ final class ImageQueue {
 	/** Cron hook name for background image processing. */
 	const CRON_HOOK = 'evolutioncache_image_queue';
 
-	/** Max images processed per background batch. */
+	/** Max images processed per default legacy background batch. */
 	const BATCH_MAX_ITEMS = 5;
 
-	/** Max wall-clock seconds per background batch. */
+	/** Max wall-clock seconds per default legacy background batch. */
 	const BATCH_MAX_SECONDS = 8.0;
+
+	/** Max queued items persisted in .img-queue.json at once. */
+	const QUEUE_MAX_ITEMS = 2500;
+
+	/** Hard upper bound on files walked in uploads/ so huge sites never stall. */
+	const SCAN_MAX_FILES_CAP = 4000;
+
+	/** Minimum seconds between completed full uploads/ directory scans unless forced. */
+	const SCAN_TTL_SECONDS = 3600;
 
 	/** Max attempts before blacklisting a problematic image. */
 	const MAX_ATTEMPTS = 2;
@@ -65,6 +79,18 @@ final class ImageQueue {
 	/** @var bool Prevent duplicate cron hook registration. */
 	private static $booted = false;
 
+	/** @var bool Request-lifetime guard so a request that already ran a slice skips shutdown slice. */
+	private static $ranSliceInRequest = false;
+
+	/** @var bool Re-entrancy guard for tick(). */
+	private static $inTick = false;
+
+	/** @var bool True while this PHP process actively holds locks/img-queue.lock. */
+	private static $holdingBatchLock = false;
+
+	/** @var bool Whether the most recent processBatch() call skipped due to lock contention. */
+	private static $lastBatchLockBusy = false;
+
 	/**
 	 * Register WP-Cron handler for background batch transcoding.
 	 */
@@ -74,7 +100,33 @@ final class ImageQueue {
 		}
 		self::$booted = true;
 		if ( function_exists( 'add_action' ) ) {
-			add_action( self::CRON_HOOK, array( __CLASS__, 'processBatch' ) );
+			add_action( self::CRON_HOOK, array( __CLASS__, 'runCronBatch' ) );
+		}
+	}
+
+	/**
+	 * WP-Cron entry point: runs proactive uploads/ discovery + 15-item slice.
+	 */
+	public static function runCronBatch(): void {
+		try {
+			self::tick( 15, 15.0, true );
+		} catch ( \Throwable $e ) { // phpcs:ignore
+			// Fail-open: never break WP-Cron execution.
+		}
+	}
+
+	/**
+	 * Schedule a near-immediate WP-Cron continuation event if none is queued.
+	 */
+	public static function scheduleAutoTick(): void {
+		try {
+			if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_single_event' ) ) {
+				if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
+					wp_schedule_single_event( time() + 5, self::CRON_HOOK );
+				}
+			}
+		} catch ( \Throwable $e ) { // phpcs:ignore
+			// Fail-open.
 		}
 	}
 
@@ -82,27 +134,62 @@ final class ImageQueue {
 	 * Reset in-memory caches (called on CacheStore::flush(true) and tests).
 	 */
 	public static function resetRuntimeCache(): void {
-		self::$dimCache       = null;
-		self::$dimDirty       = false;
-		self::$queueMetaCache = null;
+		self::$dimCache          = null;
+		self::$dimDirty          = false;
+		self::$queueMetaCache    = null;
+		self::$ranSliceInRequest = false;
+		self::$inTick            = false;
+		self::$lastBatchLockBusy = false;
 	}
 
 	/**
-	 * Telemetry summary for Admin UI Bento card and REST /status.
+	 * Telemetry summary for Admin UI Bento card and REST /status, /warmer, /images/tick.
 	 *
-	 * @return array{webp:bool,avif:bool,queued:int,done:int,blacklisted:int,dims_cached:int}
+	 * @return array{webp:bool,avif:bool,queued:int,done:int,blacklisted:int,dims_cached:int,running:bool,scan_complete:bool,total:int,pct:int}
 	 */
 	public static function status(): array {
-		$q    = self::readJsonFile( self::queueFile() );
-		$dims = is_array( self::$dimCache ) ? self::$dimCache : self::readJsonFile( self::dimsFile() );
-		return array(
-			'webp'        => self::supportsFormat( 'webp' ),
-			'avif'        => self::supportsFormat( 'avif' ),
-			'queued'      => ( isset( $q['items'] ) && is_array( $q['items'] ) ) ? count( $q['items'] ) : 0,
-			'done'        => ( isset( $q['done'] ) && is_array( $q['done'] ) ) ? count( $q['done'] ) : 0,
-			'blacklisted' => ( isset( $q['blacklist'] ) && is_array( $q['blacklist'] ) ) ? count( $q['blacklist'] ) : 0,
-			'dims_cached' => count( $dims ),
-		);
+		try {
+			$q            = self::readJsonFile( self::queueFile() );
+			$dims         = is_array( self::$dimCache ) ? self::$dimCache : self::readJsonFile( self::dimsFile() );
+			$webp         = self::supportsFormat( 'webp' );
+			$avif         = self::supportsFormat( 'avif' );
+			$queued       = ( isset( $q['items'] ) && is_array( $q['items'] ) ) ? count( $q['items'] ) : 0;
+			$done         = ( isset( $q['done'] ) && is_array( $q['done'] ) ) ? count( $q['done'] ) : 0;
+			$blacklisted  = ( isset( $q['blacklist'] ) && is_array( $q['blacklist'] ) ) ? count( $q['blacklist'] ) : 0;
+			$inflightTil  = isset( $q['loopback_inflight_until'] ) ? (int) $q['loopback_inflight_until'] : 0;
+			$running      = self::isBatchLockHeld() || ( $queued > 0 && $inflightTil > time() );
+			$scanComplete = ! empty( $q['scan_complete'] ) || ! self::isImageOptEnabled();
+			$total        = $done + $queued;
+			$pct          = $total > 0
+				? min( 100, max( 0, (int) round( ( $done / $total ) * 100 ) ) )
+				: ( $scanComplete ? 100 : 0 );
+
+			return array(
+				'webp'          => $webp,
+				'avif'          => $avif,
+				'queued'        => $queued,
+				'done'          => $done,
+				'blacklisted'   => $blacklisted,
+				'dims_cached'   => count( $dims ),
+				'running'       => $running,
+				'scan_complete' => $scanComplete,
+				'total'         => $total,
+				'pct'           => $pct,
+			);
+		} catch ( \Throwable $e ) { // phpcs:ignore
+			return array(
+				'webp'          => false,
+				'avif'          => false,
+				'queued'        => 0,
+				'done'          => 0,
+				'blacklisted'   => 0,
+				'dims_cached'   => 0,
+				'running'       => false,
+				'scan_complete' => true,
+				'total'         => 0,
+				'pct'           => 0,
+			);
+		}
 	}
 
 	/**
@@ -296,7 +383,7 @@ final class ImageQueue {
 			}
 
 			// Bound queue size on large sites.
-			if ( count( $queue['items'] ) >= 300 ) {
+			if ( count( $queue['items'] ) >= self::QUEUE_MAX_ITEMS ) {
 				return;
 			}
 
@@ -316,37 +403,541 @@ final class ImageQueue {
 			self::releaseLockHandle( $ioLock );
 		}
 
-		if ( $scheduled && function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_single_event' ) ) {
-			if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
-				wp_schedule_single_event( time() + 5, self::CRON_HOOK );
-			}
+		if ( $scheduled ) {
+			self::scheduleAutoTick();
 		}
 	}
 
 	/**
-	 * Process up to BATCH_MAX_ITEMS within BATCH_MAX_SECONDS in WP-Cron / CLI.
-	 * Only counts newly created files and only soft-purges affected pages when
-	 * $newlyGenerated > 0 (eliminates infinite re-transcode / soft-purge loops).
+	 * Zero-SQL proactive media scanner: walks uploads/ safely (no symlinks, no dotfiles,
+	 * no cache dirs), skips tiny WP square thumbnails (100x100/150x150/300x300), and
+	 * enqueues content images >= 4KB using a persisted cursor in .img-queue.json.
+	 *
+	 * @return array{scanned:int,enqueued:int,scan_complete:bool}
+	 */
+	public static function discoverUploads( int $maxScanFiles = 600, int $maxEnqueue = 250, bool $force = false ): array {
+		$out = array(
+			'scanned'       => 0,
+			'enqueued'      => 0,
+			'scan_complete' => false,
+		);
+
+		try {
+			$maxScanFiles = max( 1, min( self::SCAN_MAX_FILES_CAP, $maxScanFiles ) );
+			$maxEnqueue   = max( 1, min( self::QUEUE_MAX_ITEMS, $maxEnqueue ) );
+
+			$qSnap        = self::readJsonFile( self::queueFile() );
+			$scanComplete = ! empty( $qSnap['scan_complete'] );
+			$lastScanAt   = isset( $qSnap['last_scan_at'] ) ? (int) $qSnap['last_scan_at'] : 0;
+			$now          = time();
+
+			if ( $scanComplete && ! $force && $lastScanAt > 0 && ( $now - $lastScanAt ) < self::SCAN_TTL_SECONDS ) {
+				$out['scan_complete'] = true;
+				return $out;
+			}
+
+			$itemsSnap  = ( isset( $qSnap['items'] ) && is_array( $qSnap['items'] ) ) ? $qSnap['items'] : array();
+			$doneSnap   = ( isset( $qSnap['done'] ) && is_array( $qSnap['done'] ) ) ? $qSnap['done'] : array();
+			$blackSnap  = ( isset( $qSnap['blacklist'] ) && is_array( $qSnap['blacklist'] ) ) ? $qSnap['blacklist'] : array();
+			$itemsCount = count( $itemsSnap );
+
+			if ( ! $force && ! $scanComplete && $itemsCount >= self::QUEUE_MAX_ITEMS ) {
+				return $out;
+			}
+
+			list( $baseDir, $baseUrl ) = self::resolveUploadsLocation();
+			if ( '' === $baseDir || ! is_dir( $baseDir ) || ! is_readable( $baseDir ) ) {
+				$ioLock = self::acquireIoLock();
+				try {
+					$queue                  = self::readJsonFile( self::queueFile() );
+					$queue['scan_cursor']   = 0;
+					$queue['scan_complete'] = true;
+					$queue['last_scan_at']  = $now;
+					self::writeJsonFile( self::queueFile(), $queue );
+				} finally {
+					self::releaseLockHandle( $ioLock );
+				}
+				$out['scan_complete'] = true;
+				return $out;
+			}
+
+			$realBase = @realpath( $baseDir );
+			$walkRoot = ( false !== $realBase && is_dir( $realBase ) ) ? $realBase : $baseDir;
+			$baseNorm = rtrim( str_replace( '\\', '/', $walkRoot ), '/' );
+			$basePref = $baseNorm . '/';
+
+			$dirIter    = new \RecursiveDirectoryIterator( $walkRoot, \FilesystemIterator::SKIP_DOTS );
+			$filterIter = new \RecursiveCallbackFilterIterator(
+				$dirIter,
+				function ( $current ): bool {
+					if ( ! ( $current instanceof \SplFileInfo ) ) {
+						return false;
+					}
+					if ( $current->isLink() ) {
+						return false;
+					}
+					$name = $current->getFilename();
+					if ( '' === $name || '.' === $name[0] ) {
+						return false;
+					}
+					if ( $current->isDir() ) {
+						$lower = strtolower( $name );
+						if ( 'cache' === $lower || 'feathercache' === $lower ) {
+							return false;
+						}
+						return true;
+					}
+					return $current->isFile();
+				}
+			);
+			$iter = new \RecursiveIteratorIterator( $filterIter, \RecursiveIteratorIterator::LEAVES_ONLY );
+
+			$relList = array();
+			$walked  = 0;
+			foreach ( $iter as $f ) {
+				if ( $walked >= self::SCAN_MAX_FILES_CAP ) {
+					break;
+				}
+				$walked++;
+
+				$fname = $f->getFilename();
+				$ext   = strtolower( (string) pathinfo( $fname, PATHINFO_EXTENSION ) );
+				if ( ! in_array( $ext, array( 'jpg', 'jpeg', 'png', 'webp' ), true ) ) {
+					continue;
+				}
+				if ( 1 === preg_match( '/-(?:100x100|150x150|300x300)\.(?:jpe?g|png|webp)$/i', $fname ) ) {
+					continue;
+				}
+
+				$fullNorm = str_replace( '\\', '/', $f->getPathname() );
+				if ( 0 !== strpos( $fullNorm, $basePref ) ) {
+					continue;
+				}
+				$rel = substr( $fullNorm, strlen( $basePref ) );
+				if ( '' === $rel || false !== strpos( $rel, '..' ) ) {
+					continue;
+				}
+				$relList[] = $rel;
+			}
+
+			sort( $relList, SORT_STRING );
+
+			$totalCandidates = count( $relList );
+			$startCursor     = ( $force || $scanComplete ) ? 0 : max( 0, (int) ( $qSnap['scan_cursor'] ?? 0 ) );
+			if ( $startCursor > $totalCandidates ) {
+				$startCursor = 0;
+			}
+
+			$sett      = class_exists( '\\FeatherCache\\Options' ) ? Options::all() : array( 'img_resize' => 1 );
+			$multi     = ! array_key_exists( 'img_resize', $sett ) || ! empty( $sett['img_resize'] );
+			$toEnqueue = array();
+			$scanned   = 0;
+			$idx       = $startCursor;
+
+			while ( $idx < $totalCandidates && $scanned < $maxScanFiles ) {
+				if ( count( $toEnqueue ) >= $maxEnqueue || ( $itemsCount + count( $toEnqueue ) ) >= self::QUEUE_MAX_ITEMS ) {
+					break;
+				}
+
+				$rel = $relList[ $idx ];
+				$idx++;
+				$scanned++;
+
+				$diskCandidate = $walkRoot . DIRECTORY_SEPARATOR . str_replace( '/', DIRECTORY_SEPARATOR, $rel );
+				$localPath     = @realpath( $diskCandidate );
+				if ( false === $localPath || ! is_file( $localPath ) || ! is_readable( $localPath ) ) {
+					continue;
+				}
+
+				$size = @filesize( $localPath );
+				if ( false === $size || $size < 4096 ) {
+					continue;
+				}
+
+				$mtime  = (string) @filemtime( $localPath );
+				$srcUrl = rtrim( $baseUrl, '/' ) . '/' . self::encodeRelUrlPath( $rel );
+				$id     = substr( hash( 'sha256', $srcUrl . '|' . $size . '|' . $mtime . '|' . self::VARIANT_SIG ), 0, 20 );
+
+				if ( isset( $blackSnap[ $id ] ) || isset( $itemsSnap[ $id ] ) || isset( $toEnqueue[ $id ] ) ) {
+					continue;
+				}
+				if ( isset( $doneSnap[ $id ] ) && ( ! $multi || 's' !== $doneSnap[ $id ] ) ) {
+					continue;
+				}
+
+				$toEnqueue[ $id ] = array(
+					'src'      => $srcUrl,
+					'path'     => $localPath,
+					'size'     => (int) $size,
+					'mtime'    => $mtime,
+					'attempts' => 0,
+					'multi'    => $multi,
+					'pages'    => array(),
+				);
+			}
+
+			$reachedEnd     = ( $idx >= $totalCandidates );
+			$actualEnqueued = 0;
+
+			$ioLock = self::acquireIoLock();
+			try {
+				$queue = self::readJsonFile( self::queueFile() );
+				if ( ! isset( $queue['items'] ) || ! is_array( $queue['items'] ) ) {
+					$queue['items'] = array();
+				}
+				$doneMap  = ( isset( $queue['done'] ) && is_array( $queue['done'] ) ) ? $queue['done'] : array();
+				$blackMap = ( isset( $queue['blacklist'] ) && is_array( $queue['blacklist'] ) ) ? $queue['blacklist'] : array();
+
+				foreach ( $toEnqueue as $id => $entry ) {
+					if ( count( $queue['items'] ) >= self::QUEUE_MAX_ITEMS ) {
+						$reachedEnd = false;
+						break;
+					}
+					if ( isset( $blackMap[ $id ] ) || isset( $queue['items'][ $id ] ) ) {
+						continue;
+					}
+					if ( isset( $doneMap[ $id ] ) && ( ! $multi || 's' !== $doneMap[ $id ] ) ) {
+						continue;
+					}
+					$queue['items'][ $id ] = $entry;
+					$actualEnqueued++;
+				}
+
+				$queue['scan_cursor']   = $idx;
+				$queue['scan_complete'] = $reachedEnd;
+				if ( $reachedEnd ) {
+					$queue['last_scan_at'] = time();
+				}
+
+				self::$queueMetaCache = array(
+					'done'      => $doneMap,
+					'blacklist' => $blackMap,
+				);
+				self::writeJsonFile( self::queueFile(), $queue );
+			} finally {
+				self::releaseLockHandle( $ioLock );
+			}
+
+			$out['scanned']       = $scanned;
+			$out['enqueued']      = $actualEnqueued;
+			$out['scan_complete'] = $reachedEnd;
+			return $out;
+		} catch ( \Throwable $e ) { // phpcs:ignore
+			return $out;
+		}
+	}
+
+	/**
+	 * Fast check whether proactive scan or queued image transcoding work remains.
+	 */
+	public static function hasPendingWork(): bool {
+		try {
+			if ( ! self::isImageOptEnabled() ) {
+				return false;
+			}
+			$q = self::readJsonFile( self::queueFile() );
+			if ( ! empty( $q['items'] ) && is_array( $q['items'] ) ) {
+				return true;
+			}
+			return empty( $q['scan_complete'] );
+		} catch ( \Throwable $e ) { // phpcs:ignore
+			return false;
+		}
+	}
+
+	/**
+	 * Autonomous self-driving image transcoding slice:
+	 *  1. Proactively discovers uploads/ when queue is low (<60) or scan is incomplete.
+	 *  2. Processes up to $maxItems / $maxSeconds.
+	 *  3. Self-chains via WP-Cron + non-blocking signed loopback POST if work remains.
+	 *
+	 * @return array{webp:bool,avif:bool,queued:int,done:int,blacklisted:int,dims_cached:int,running:bool,scan_complete:bool,total:int,pct:int}
+	 */
+	public static function tick( int $maxItems = 12, float $maxSeconds = 12.0, bool $autoDiscover = true ): array {
+		self::$ranSliceInRequest = true;
+
+		if ( self::$inTick ) {
+			return self::status();
+		}
+		if ( ! self::isImageOptEnabled() ) {
+			return self::status();
+		}
+
+		self::$inTick = true;
+		try {
+			self::acknowledgeLoopbackArrival();
+
+			if ( $autoDiscover ) {
+				$qSnap  = self::readJsonFile( self::queueFile() );
+				$queued = ( isset( $qSnap['items'] ) && is_array( $qSnap['items'] ) ) ? count( $qSnap['items'] ) : 0;
+				if ( $queued < 60 || empty( $qSnap['scan_complete'] ) ) {
+					self::discoverUploads( 600, 250, false );
+				}
+			}
+
+			self::processBatch( max( 1, $maxItems ), max( 0.5, $maxSeconds ) );
+
+			if ( ! self::$lastBatchLockBusy && self::hasPendingWork() ) {
+				self::scheduleAutoTick();
+				self::dispatchSignedLoopbackTick();
+			}
+		} catch ( \Throwable $e ) { // phpcs:ignore
+			// Fail-open.
+		} finally {
+			self::$inTick = false;
+		}
+
+		return self::status();
+	}
+
+	/**
+	 * Validate 30-second HMAC-SHA256 loopback signature for POST /evolutioncache/v1/images/tick.
+	 */
+	public static function verifySignedLoopback( string $ts, string $sig ): bool {
+		try {
+			$ts  = trim( $ts );
+			$sig = trim( $sig );
+			if ( '' === $ts || '' === $sig || ! ctype_digit( $ts ) ) {
+				return false;
+			}
+			if ( abs( time() - (int) $ts ) > 30 ) {
+				return false;
+			}
+			$secret = self::loopbackSecret();
+			if ( '' === $secret ) {
+				return false;
+			}
+			$expected = hash_hmac( 'sha256', $ts . '|images_tick', $secret );
+			return hash_equals( $expected, $sig );
+		} catch ( \Throwable $e ) { // phpcs:ignore
+			return false;
+		}
+	}
+
+	/**
+	 * Fire a non-blocking (0.01s) HMAC-signed loopback POST to /evolutioncache/v1/images/tick
+	 * with 15s inflight dedupe and 15m -> 1h -> 6h failure cooldown.
+	 */
+	public static function dispatchSignedLoopbackTick(): bool {
+		try {
+			if ( 'cli-server' === PHP_SAPI ) {
+				return false;
+			}
+
+			$secret = self::loopbackSecret();
+			if ( '' === $secret ) {
+				return false;
+			}
+
+			$tickUrl = self::resolveImagesTickUrl();
+			if ( '' === $tickUrl || ! self::isAllowedLoopbackUrl( $tickUrl ) ) {
+				return false;
+			}
+
+			$httpPost = function_exists( 'wp_safe_remote_post' )
+				? 'wp_safe_remote_post'
+				: ( function_exists( 'wp_remote_post' ) ? 'wp_remote_post' : '' );
+			if ( '' === $httpPost ) {
+				return false;
+			}
+
+			$now   = time();
+			$qPeek = self::readJsonFile( self::queueFile() );
+			if ( (int) ( $qPeek['img_loopback_blocked_until'] ?? 0 ) > $now
+				|| (int) ( $qPeek['backoff_until'] ?? 0 ) > $now
+				|| (int) ( $qPeek['loopback_inflight_until'] ?? 0 ) > $now
+			) {
+				return false;
+			}
+
+			$canSend = false;
+			$ioLock  = self::acquireIoLock();
+			try {
+				$cur = self::readJsonFile( self::queueFile() );
+				if ( (int) ( $cur['img_loopback_blocked_until'] ?? 0 ) > $now
+					|| (int) ( $cur['backoff_until'] ?? 0 ) > $now
+					|| (int) ( $cur['loopback_inflight_until'] ?? 0 ) > $now
+				) {
+					$canSend = false;
+				} elseif ( (int) ( $cur['loopback_dispatched_at'] ?? 0 ) > 0 ) {
+					// Previous non-blocking loopback never reached tick() within the 15s window (e.g. WAF 403 drop).
+					$failures                    = (int) ( $cur['consecutive_failures'] ?? 0 ) + 1;
+					$cur['consecutive_failures'] = $failures;
+					if ( $failures >= 2 ) {
+						$strikes                           = (int) ( $cur['loopback_block_strikes'] ?? 0 ) + 1;
+						$cur['loopback_block_strikes']     = $strikes;
+						$cur['img_loopback_blocked_until'] = $now + self::nextLoopbackCooldown( $strikes );
+						$cur['loopback_dispatched_at']     = 0;
+						$cur['loopback_inflight_until']    = 0;
+						self::writeJsonFile( self::queueFile(), $cur );
+						$canSend = false;
+					} else {
+						$cur['loopback_inflight_until'] = $now + 15;
+						$cur['loopback_dispatched_at']  = $now;
+						self::writeJsonFile( self::queueFile(), $cur );
+						$canSend = true;
+					}
+				} else {
+					$cur['loopback_inflight_until'] = $now + 15;
+					$cur['loopback_dispatched_at']  = $now;
+					self::writeJsonFile( self::queueFile(), $cur );
+					$canSend = true;
+				}
+			} finally {
+				self::releaseLockHandle( $ioLock );
+			}
+
+			if ( ! $canSend ) {
+				return false;
+			}
+
+			$ts         = (string) $now;
+			$sig        = hash_hmac( 'sha256', $ts . '|images_tick', $secret );
+			$portFilter = self::attachHomePortFilter();
+			$errored    = false;
+			$code       = 0;
+
+			try {
+				$res = $httpPost(
+					$tickUrl,
+					array(
+						'timeout'            => 0.01,
+						'blocking'           => false,
+						'redirection'        => 0,
+						'reject_unsafe_urls' => true,
+						'sslverify'          => true,
+						'headers'            => array(
+							'X-EC-Loopback-Ts'  => $ts,
+							'X-EC-Loopback-Sig' => $sig,
+							'Content-Type'      => 'application/json',
+						),
+						'body'               => (string) wp_json_encode(
+							array(
+								'async'  => true,
+								'budget' => 12,
+							)
+						),
+					)
+				);
+				if ( function_exists( 'is_wp_error' ) && is_wp_error( $res ) ) {
+					$errored = true;
+				} elseif ( function_exists( 'wp_remote_retrieve_response_code' ) ) {
+					$code = (int) wp_remote_retrieve_response_code( $res );
+				}
+			} finally {
+				self::detachHomePortFilter( $portFilter );
+			}
+
+			if ( $errored || ( $code > 0 && ( $code < 200 || $code >= 300 ) ) ) {
+				$ioLock = self::acquireIoLock();
+				try {
+					$cur                            = self::readJsonFile( self::queueFile() );
+					$nowFail                        = time();
+					$failures                       = (int) ( $cur['consecutive_failures'] ?? 0 ) + 1;
+					$delay                          = min( 300, 15 * (int) pow( 2, max( 0, $failures - 1 ) ) );
+					$cur['consecutive_failures']    = $failures;
+					$cur['backoff_until']           = $nowFail + $delay;
+					$cur['loopback_inflight_until'] = 0;
+					$cur['loopback_dispatched_at']  = 0;
+					if ( 429 !== $code && ( 403 === $code || $failures >= 2 ) ) {
+						$strikes                           = (int) ( $cur['loopback_block_strikes'] ?? 0 ) + 1;
+						$cur['loopback_block_strikes']     = $strikes;
+						$cur['img_loopback_blocked_until'] = $nowFail + self::nextLoopbackCooldown( $strikes );
+					}
+					self::writeJsonFile( self::queueFile(), $cur );
+				} finally {
+					self::releaseLockHandle( $ioLock );
+				}
+				return false;
+			}
+
+			return true;
+		} catch ( \Throwable $e ) { // phpcs:ignore
+			return false;
+		}
+	}
+
+	/**
+	 * Shutdown hook (priority 1000): zero-TTFB post-response image slice.
+	 * Runs inline ONLY when FastCGI / LiteSpeed can detach the visitor socket first;
+	 * otherwise dispatches a 0.01s non-blocking signed loopback POST so visitor TTFB
+	 * is never delayed by even 1ms.
+	 */
+	public static function maybeRunPostResponseSlice(): void {
+		try {
+			if ( self::$inTick || self::$ranSliceInRequest ) {
+				return;
+			}
+			$doingCron = defined( 'DOING_CRON' ) && (bool) constant( 'DOING_CRON' );
+			if ( 'cli' === PHP_SAPI && ! $doingCron ) {
+				return;
+			}
+			if ( 'cli-server' === PHP_SAPI ) {
+				return;
+			}
+			if ( ( defined( 'WP_CLI' ) && constant( 'WP_CLI' ) )
+				|| ( defined( 'WP_UNINSTALL_PLUGIN' ) && constant( 'WP_UNINSTALL_PLUGIN' ) )
+				|| ( defined( 'REST_REQUEST' ) && constant( 'REST_REQUEST' ) )
+				|| ( defined( 'DOING_AJAX' ) && constant( 'DOING_AJAX' ) )
+				|| ( function_exists( 'is_admin' ) && is_admin() )
+			) {
+				return;
+			}
+			if ( ! self::hasPendingWork() ) {
+				return;
+			}
+
+			if ( function_exists( 'litespeed_finish_request' ) || function_exists( 'fastcgi_finish_request' ) ) {
+				if ( function_exists( 'ignore_user_abort' ) ) {
+					@ignore_user_abort( true );
+				}
+				if ( function_exists( 'litespeed_finish_request' ) ) {
+					@litespeed_finish_request();
+				} elseif ( function_exists( 'fastcgi_finish_request' ) ) {
+					@fastcgi_finish_request();
+				}
+				self::tick( 3, 3.0, true );
+				return;
+			}
+
+			self::scheduleAutoTick();
+			self::dispatchSignedLoopbackTick();
+		} catch ( \Throwable $e ) { // phpcs:ignore
+			// Fail-open.
+		}
+	}
+
+	/**
+	 * Process up to $maxItems within $maxSeconds from items already in $queue['items'].
+	 * Preserves exact legacy behavior when called directly with default args (does NOT
+	 * auto-scan uploads/). Only counts newly created files and only soft-purges affected
+	 * pages when $newlyGenerated > 0.
 	 *
 	 * @return array{processed:int,generated:int,failed:int,remaining:int}
 	 */
-	public static function processBatch(): array {
+	public static function processBatch( int $maxItems = self::BATCH_MAX_ITEMS, float $maxSeconds = self::BATCH_MAX_SECONDS ): array {
 		$stats = array(
 			'processed' => 0,
 			'generated' => 0,
 			'failed'    => 0,
 			'remaining' => 0,
 		);
+		self::$lastBatchLockBusy = false;
+
+		$maxItems   = max( 1, $maxItems );
+		$maxSeconds = $maxSeconds > 0.0 ? $maxSeconds : self::BATCH_MAX_SECONDS;
 
 		$lockPath = self::locksDir() . 'img-queue.lock';
 		@mkdir( dirname( $lockPath ), 0755, true );
 		$lockFp = @fopen( $lockPath, 'c' );
 		if ( false === $lockFp || ! @flock( $lockFp, LOCK_EX | LOCK_NB ) ) {
+			self::$lastBatchLockBusy = true;
 			if ( is_resource( $lockFp ) ) {
 				@fclose( $lockFp );
 			}
 			return $stats;
 		}
+		self::$holdingBatchLock = true;
 
 		try {
 			// Snapshot work items briefly under IO lock so web requests are never blocked during GD transcoding.
@@ -373,8 +964,8 @@ final class ImageQueue {
 			$toBumpAttempts = array();
 
 			foreach ( array_keys( $items ) as $id ) {
-				if ( $stats['processed'] >= self::BATCH_MAX_ITEMS
-					|| ( microtime( true ) - $startTime ) >= self::BATCH_MAX_SECONDS
+				if ( $stats['processed'] >= $maxItems
+					|| ( microtime( true ) - $startTime ) >= $maxSeconds
 				) {
 					break;
 				}
@@ -454,8 +1045,8 @@ final class ImageQueue {
 				}
 
 				// Bound done & blacklist maps so .img-queue.json never grows unbounded.
-				if ( count( $queue['done'] ) > 4000 ) {
-					$queue['done'] = array_slice( $queue['done'], -2000, null, true );
+				if ( count( $queue['done'] ) > 6000 ) {
+					$queue['done'] = array_slice( $queue['done'], -4500, null, true );
 				}
 				if ( count( $queue['blacklist'] ) > 2000 ) {
 					$queue['blacklist'] = array_slice( $queue['blacklist'], -1000, null, true );
@@ -487,6 +1078,7 @@ final class ImageQueue {
 				}
 			}
 		} finally {
+			self::$holdingBatchLock = false;
 			@flock( $lockFp, LOCK_UN );
 			@fclose( $lockFp );
 		}
@@ -907,6 +1499,287 @@ final class ImageQueue {
 			if ( ! @rename( $tmp, $path ) ) {
 				@unlink( $tmp );
 			}
+		}
+	}
+
+	/**
+	 * Determine whether AVIF/WebP image optimization is enabled in settings & supported by GD.
+	 * Supports canonical 'img_avif_webp' as well as optional 'img_opt'/'img_webp'/'img_avif' overrides.
+	 */
+	private static function isImageOptEnabled(): bool {
+		$sett = class_exists( '\\FeatherCache\\Options' ) ? Options::all() : array( 'img_avif_webp' => 1 );
+		if ( array_key_exists( 'img_opt', $sett ) && empty( $sett['img_opt'] ) ) {
+			return false;
+		}
+		if ( array_key_exists( 'img_avif_webp', $sett ) && empty( $sett['img_avif_webp'] ) && empty( $sett['img_opt'] ) ) {
+			return false;
+		}
+		$allowWebp = ! array_key_exists( 'img_webp', $sett ) || ! empty( $sett['img_webp'] );
+		$allowAvif = ! array_key_exists( 'img_avif', $sett ) || ! empty( $sett['img_avif'] );
+		return ( $allowWebp && self::supportsFormat( 'webp' ) )
+			|| ( $allowAvif && self::supportsFormat( 'avif' ) );
+	}
+
+	/**
+	 * Non-mutating check whether locks/img-queue.lock is currently held.
+	 */
+	private static function isBatchLockHeld(): bool {
+		if ( self::$holdingBatchLock ) {
+			return true;
+		}
+		$lockPath = self::locksDir() . 'img-queue.lock';
+		if ( ! is_file( $lockPath ) ) {
+			return false;
+		}
+		$fp = @fopen( $lockPath, 'r+' );
+		if ( ! is_resource( $fp ) ) {
+			return false;
+		}
+		if ( ! @flock( $fp, LOCK_EX | LOCK_NB ) ) {
+			@fclose( $fp );
+			return true;
+		}
+		@flock( $fp, LOCK_UN );
+		@fclose( $fp );
+		return false;
+	}
+
+	/**
+	 * Resolve canonical uploads filesystem base directory and public base URL.
+	 *
+	 * @return array{0:string,1:string} [baseDir, baseUrl]
+	 */
+	private static function resolveUploadsLocation(): array {
+		$baseDir = '';
+		$baseUrl = '';
+
+		if ( function_exists( 'wp_upload_dir' ) ) {
+			$u = wp_upload_dir( null, false );
+			if ( is_array( $u ) && empty( $u['error'] ) && ! empty( $u['basedir'] ) && ! empty( $u['baseurl'] ) ) {
+				$baseDir = (string) $u['basedir'];
+				$baseUrl = (string) $u['baseurl'];
+			}
+		}
+
+		if ( '' === $baseDir ) {
+			$baseDir = rtrim( WP_CONTENT_DIR, '/\\' ) . '/uploads';
+		}
+		if ( '' === $baseUrl ) {
+			$baseUrl = class_exists( '\\FeatherCache\\Dropin' )
+				? Dropin::canonicalHomeUrl( '/wp-content/uploads' )
+				: content_url( 'uploads' );
+		} elseif ( class_exists( '\\FeatherCache\\Dropin' ) ) {
+			$uParts   = wp_parse_url( $baseUrl );
+			$homeHost = strtolower( (string) wp_parse_url( Dropin::canonicalHomeUrl( '/' ), PHP_URL_HOST ) );
+			$uHost    = is_array( $uParts ) && isset( $uParts['host'] ) ? strtolower( (string) $uParts['host'] ) : '';
+			if ( '' === $uHost || ( '' !== $homeHost && $uHost === $homeHost ) ) {
+				$uPath   = ( is_array( $uParts ) && ! empty( $uParts['path'] ) ) ? (string) $uParts['path'] : '/wp-content/uploads';
+				$baseUrl = Dropin::canonicalHomeUrl( $uPath );
+			}
+		}
+
+		return array( rtrim( $baseDir, '/\\' ), rtrim( $baseUrl, '/' ) );
+	}
+
+	/**
+	 * RFC-3986 percent-encode non-URL-safe characters in a relative uploads path while preserving '/'.
+	 */
+	private static function encodeRelUrlPath( string $rel ): string {
+		$encoded = preg_replace_callback(
+			'/[^A-Za-z0-9\-._~:\/!$&\'()*+,;=@]/',
+			function ( array $m ): string {
+				return rawurlencode( $m[0] );
+			},
+			ltrim( str_replace( '\\', '/', $rel ), '/' )
+		);
+		return is_string( $encoded ) ? $encoded : ltrim( str_replace( '\\', '/', $rel ), '/' );
+	}
+
+	/**
+	 * Read internal HMAC secret from Dropin::configPath() JSON ('rv_secret'), falling back to Options::ensureApiKey().
+	 */
+	private static function loopbackSecret(): string {
+		if ( class_exists( '\\FeatherCache\\Dropin' ) && method_exists( Dropin::class, 'configPath' ) ) {
+			$cfgPath = Dropin::configPath();
+			if ( is_file( $cfgPath ) && is_readable( $cfgPath ) ) {
+				$cfg = self::readJsonFile( $cfgPath );
+				if ( ! empty( $cfg['rv_secret'] ) && is_string( $cfg['rv_secret'] ) ) {
+					return $cfg['rv_secret'];
+				}
+			}
+		}
+		if ( class_exists( '\\FeatherCache\\Options' ) && method_exists( Options::class, 'ensureApiKey' ) ) {
+			return Options::ensureApiKey();
+		}
+		return '';
+	}
+
+	/**
+	 * Clear in-flight & failure loopback markers when tick() actually executes.
+	 */
+	private static function acknowledgeLoopbackArrival(): void {
+		$qPeek = self::readJsonFile( self::queueFile() );
+		if ( 0 === (int) ( $qPeek['loopback_inflight_until'] ?? 0 )
+			&& 0 === (int) ( $qPeek['loopback_dispatched_at'] ?? 0 )
+		) {
+			return;
+		}
+		$ioLock = self::acquireIoLock();
+		try {
+			$cur                               = self::readJsonFile( self::queueFile() );
+			$cur['loopback_inflight_until']    = 0;
+			$cur['loopback_dispatched_at']     = 0;
+			$cur['consecutive_failures']       = 0;
+			$cur['backoff_until']              = 0;
+			$cur['img_loopback_blocked_until'] = 0;
+			$cur['loopback_block_strikes']     = 0;
+			self::writeJsonFile( self::queueFile(), $cur );
+		} finally {
+			self::releaseLockHandle( $ioLock );
+		}
+	}
+
+	/**
+	 * Exponential loopback block cooldown: 15m -> 1h -> 6h cap.
+	 */
+	private static function nextLoopbackCooldown( int $strikes ): int {
+		if ( $strikes <= 1 ) {
+			return 900;
+		}
+		if ( 2 === $strikes ) {
+			return 3600;
+		}
+		return 21600;
+	}
+
+	/**
+	 * Build canonical same-origin URL for POST /evolutioncache/v1/images/tick (immune to language prefixes).
+	 */
+	private static function resolveImagesTickUrl(): string {
+		if ( ! class_exists( '\\FeatherCache\\Dropin' ) ) {
+			return '';
+		}
+		$rawTickUrl = function_exists( 'rest_url' )
+			? rest_url( 'evolutioncache/v1/images/tick' )
+			: Dropin::canonicalHomeUrl( '/wp-json/evolutioncache/v1/images/tick' );
+		$tickParts  = wp_parse_url( $rawTickUrl );
+		$rawPath    = ( is_array( $tickParts ) && ! empty( $tickParts['path'] ) )
+			? (string) $tickParts['path']
+			: '/wp-json/evolutioncache/v1/images/tick';
+		$relPath    = class_exists( '\\FeatherCache\\KeyNormalizer' )
+			? KeyNormalizer::stripHomeBase( $rawPath, Dropin::homeBase() )
+			: $rawPath;
+		$prefixes   = Dropin::detectLangPrefixes();
+		if ( ! empty( $prefixes ) ) {
+			foreach ( $prefixes as $slug ) {
+				$pref = '/' . $slug . '/';
+				if ( $relPath === '/' . $slug || $relPath === $pref ) {
+					$relPath = '/';
+					break;
+				}
+				if ( 0 === strpos( $relPath, $pref ) ) {
+					$relPath = substr( $relPath, strlen( $pref ) - 1 );
+					break;
+				}
+			}
+		}
+		$tickQuery = ( is_array( $tickParts ) && isset( $tickParts['query'] ) && '' !== $tickParts['query'] )
+			? ( '?' . $tickParts['query'] )
+			: '';
+		return Dropin::canonicalHomeUrl( $relPath . $tickQuery );
+	}
+
+	/**
+	 * Strict SSRF validation for loopback URL (delegates to Warmer::isOwnUrl when present + standalone check).
+	 */
+	private static function isAllowedLoopbackUrl( string $url ): bool {
+		if ( class_exists( '\\FeatherCache\\Warmer' ) ) {
+			if ( method_exists( Warmer::class, 'isAllowedUrl' ) ) {
+				return (bool) Warmer::isAllowedUrl( $url );
+			}
+			if ( method_exists( Warmer::class, 'isOwnUrl' ) ) {
+				return Warmer::isOwnUrl( $url );
+			}
+		}
+
+		if ( '' === $url || false !== strpos( $url, '\\' ) || ! class_exists( '\\FeatherCache\\Dropin' ) ) {
+			return false;
+		}
+		$parts = wp_parse_url( $url );
+		if ( ! is_array( $parts ) || isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
+			return false;
+		}
+		$schemeEnd = strpos( $url, '://' );
+		if ( false === $schemeEnd ) {
+			return false;
+		}
+		$afterScheme = substr( $url, $schemeEnd + 3 );
+		$authority   = substr( $afterScheme, 0, strcspn( $afterScheme, '/?#' ) );
+		if ( false !== strpos( $authority, '@' ) ) {
+			return false;
+		}
+		$scheme = strtolower( (string) ( $parts['scheme'] ?? '' ) );
+		if ( ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
+			return false;
+		}
+		$homeParts = wp_parse_url( Dropin::canonicalHomeUrl( '/' ) );
+		if ( ! is_array( $homeParts ) ) {
+			return false;
+		}
+		$host = strtolower( (string) ( $parts['host'] ?? '' ) );
+		$home = strtolower( (string) ( $homeParts['host'] ?? '' ) );
+		if ( '' === $host || '' === $home || $host !== $home ) {
+			return false;
+		}
+		$port     = isset( $parts['port'] ) ? (int) $parts['port'] : null;
+		$homePort = isset( $homeParts['port'] ) ? (int) $homeParts['port'] : null;
+		if ( null === $homePort ) {
+			if ( null !== $port && ! in_array( $port, array( 80, 443 ), true ) ) {
+				return false;
+			}
+		} elseif ( $port !== $homePort ) {
+			return false;
+		}
+		if ( 1 === preg_match( '/^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.)/', $host ) ) {
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Temporarily allow canonical home_url()'s exact custom port in wp_safe_remote_post() when needed.
+	 *
+	 * @return callable|null
+	 */
+	private static function attachHomePortFilter() {
+		if ( ! class_exists( '\\FeatherCache\\Dropin' ) || ! function_exists( 'add_filter' ) ) {
+			return null;
+		}
+		$homeParts = wp_parse_url( Dropin::canonicalHomeUrl( '/' ) );
+		if ( ! is_array( $homeParts ) ) {
+			return null;
+		}
+		$homeHost = strtolower( (string) ( $homeParts['host'] ?? '' ) );
+		$homePort = isset( $homeParts['port'] ) ? (int) $homeParts['port'] : null;
+		if ( '' === $homeHost || null === $homePort || in_array( $homePort, array( 80, 443 ), true ) ) {
+			return null;
+		}
+		$cb = function ( $ports, $host = '' ) use ( $homeHost, $homePort ) {
+			if ( strtolower( (string) $host ) === $homeHost && is_array( $ports ) ) {
+				$ports[] = $homePort;
+			}
+			return $ports;
+		};
+		add_filter( 'http_allowed_safe_ports', $cb, 10, 2 );
+		return $cb;
+	}
+
+	/**
+	 * @param mixed $cb
+	 */
+	private static function detachHomePortFilter( $cb ): void {
+		if ( null !== $cb && function_exists( 'remove_filter' ) ) {
+			remove_filter( 'http_allowed_safe_ports', $cb, 10 );
 		}
 	}
 }

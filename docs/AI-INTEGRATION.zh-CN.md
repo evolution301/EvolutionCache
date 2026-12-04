@@ -4,7 +4,7 @@ English | [中文](#中文)
 
 This guide is the deep-dive companion to [AGENTS.md](../AGENTS.md) for connecting AI coding
 agents (Codex, ZCode, WorkBuddy, Claude Code, Cursor…) to a WordPress site running
-**EvolutionCache v2.1** (8 REST endpoints + WP-CLI).
+**EvolutionCache v2.1** (9 REST endpoints + WP-CLI).
 
 ---
 
@@ -44,6 +44,8 @@ curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json"
      -d '{"limit":150,"reset":true}' "$SITE/wp-json/evolutioncache/v1/warm"
 curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
      -d '{"budget":6}' "$SITE/wp-json/evolutioncache/v1/warmer/tick"
+curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"budget":12}' "$SITE/wp-json/evolutioncache/v1/images/tick"
 curl -H "X-EvolutionCache-Key: $KEY" "$SITE/wp-json/evolutioncache/v1/warmer"
 
 # 6. Mode B: push exact Playwright/AI-extracted Critical CSS for a specific path
@@ -110,6 +112,8 @@ curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json"
      -d '{"limit":150,"reset":true}' "$SITE/wp-json/evolutioncache/v1/warm"
 curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
      -d '{"budget":6}' "$SITE/wp-json/evolutioncache/v1/warmer/tick"
+curl -H "X-EvolutionCache-Key: $KEY" -X POST -H "Content-Type: application/json" \
+     -d '{"budget":12}' "$SITE/wp-json/evolutioncache/v1/images/tick"
 curl -H "X-EvolutionCache-Key: $KEY" "$SITE/wp-json/evolutioncache/v1/warmer"
 
 # 6. Mode B：推送外部 Playwright / AI 精确提取的页面 Critical CSS（自动软刷新该页）

@@ -22,7 +22,7 @@ EvolutionCache 是一个**面向现代 AI 建站 WordPress 的轻量级整页缓
 | JS 交互延迟引擎 | 原位 `type="text/ec-delay"`（零 `<template>`/`<div>`）、默认 12000ms 超时（`0`=纯交互无 `setTimeout`）、经典脚本与 ES Module（`modulepreload`、动态 `import()`/`import.meta`）按序执行 + Elementor/Interactivity API 首次点击重放；零依赖轻量语言切换器/菜单脚本（如 TranslatePress v3、Hello Elementor）自动保留 `defer` 并连带保护 `*-js-extra` |
 | 图片 / LCP / 媒体 | 智能跳过 Header Logo、国旗与 `elementor-hidden-*` 响应式隐藏节点精准锁定 Hero LCP、纠正 WP 误加 `loading="lazy"`、Slot 1 `imagesrcset` 预加载、自动纠偏错写 `sizes`、本地位图与 SVG `viewBox` 自动补宽高锁死 CLS=0、保护 Gutenberg/轮播/WooCommerce 图库 `<picture>` 脆弱容器、异步多断点 384/480/768/1024w WebP/AVIF（零阻塞冷 TTFB）、YouTube/Vimeo Facade + 视频延后挂载 |
 | 字体 / Section / A11y | 按需 `preconnect`（带 `crossorigin`）、按 `<html lang>` 剥离跨语种冗余字体 preload、Top-50 静态 Metric Override Fallback、Elementor/粘性/固定定位安全的首屏外 `<section>` `content-visibility: auto`、WCAG 2.5.3 中/阿文 `aria-label` 与 `rel="noopener"` |
-| 管理后台与 AI API | 4 标签 Bento 控制面板（含实时自驱预热进度、WP-Cron 健康提示、精准 URL 清除、API 密钥掩码/显示/复制）、前后台工具栏下拉菜单（含前台「清除当前页缓存」）、POST 安全表单、8 个 REST 端点（含 `POST /warmer/tick`）+ WP-CLI + `AGENTS.md` |
+| 管理后台与 AI API | 4 标签 Bento 控制面板（含磁盘统计、自驱预热与图片转码实时联动进度、WP-Cron 健康提示、精准 URL 清除、API 密钥掩码/显示/复制）、前后台工具栏下拉菜单（含前台「清除当前页缓存」）、POST 安全表单、9 个 REST 端点（含 `POST /warmer/tick` 与 `POST /images/tick`）+ WP-CLI + `AGENTS.md` |
 
 ## AI 工具接管指南
 

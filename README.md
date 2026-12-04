@@ -15,7 +15,7 @@ EvolutionCache v2.1 stores fully rendered pages as pure-body static files (`.htm
 - **No license keys. No telemetry. Zero Composer/third-party libraries. Zero outbound external requests.**
 - **Fail-open by design:** every module runs inside an independent `try/catch` boundary and falls back to original HTML — a rule can never white-screen your site.
 - **Universal WordPress compatibility:** works out of the box across Elementor / Hello Elementor, Gutenberg / FSE, GeneratePress, Astra, Kadence, WooCommerce, TranslatePress / WPML / Polylang (incl. RTL & subdirectory installs), and AI-built landing pages.
-- **AI-ready:** 8 REST API endpoints (`X-EvolutionCache-Key` or Application Password) + WP-CLI + [`AGENTS.md`](AGENTS.md) so Codex, ZCode, Claude Code, WorkBuddy, or Cursor can operate the plugin autonomously.
+- **AI-ready:** 9 REST API endpoints (`X-EvolutionCache-Key` or Application Password) + WP-CLI + [`AGENTS.md`](AGENTS.md) so Codex, ZCode, Claude Code, WorkBuddy, or Cursor can operate the plugin autonomously.
 
 ### Features (v2.1)
 
@@ -29,7 +29,7 @@ EvolutionCache v2.1 stores fully rendered pages as pure-body static files (`.htm
 | JS delay engine | In-place `type="text/ec-delay"` (zero `<template>`/`<div>` wrappers), 12s default timeout (or `0` = interaction-only), ordered classic + ES module (`modulepreload`, dynamic `import()` / `import.meta`) execution, Elementor `frontend/element_handler_ready` & WP Interactivity API first-click replay, auto-`defer` for zero-dep lightweight switchers/menus (TranslatePress v3, Hello Elementor, etc.) with paired `*-js-extra` protection |
 | Images, LCP & Embeds | Smart LCP skips header logos/flags and `elementor-hidden-*` responsive widgets, fixes WP `loading="lazy"`, injects Slot 1 `preload` (`imagesrcset`/`imagesizes`), fixes broken AI `sizes`, auto-injects paired `width`+`height` (raster + SVG `viewBox`), protects fragile `<picture>` wrappers (Gutenberg cover/media-text, Swiper/Slick/Owl/Splide, WooCommerce product gallery), async multi-breakpoint AVIF/WebP queue (384/480/768/1024w, zero TTFB blocking), YouTube/Vimeo static Facade + deferred `autoplay` video |
 | Fonts, Sections & A11y | On-demand `preconnect` (`crossorigin`), script-aware font preload governance (strips mismatched `latin` preload on `/ar/`), Top-50 static Metric Override fallbacks, Elementor/sticky/fixed-safe below-fold `<section>` `content-visibility: auto`, WCAG 2.5.3 decoded CJK/Arabic `aria-label` + `rel="noopener"` |
-| AI / API & Admin | 8 REST endpoints (`/wp-json/evolutioncache/v1/{status,flush,purge,warm,warmer,warmer/tick,critical-css,settings}`) + WP-CLI + 4-tab Bento Admin UI (live autonomous warmer bar, WP-Cron health banner, precision URL purge, API key vault) + frontend/admin toolbar dropdown (incl. one-click current-page purge) |
+| AI / API & Admin | 9 REST endpoints (`/wp-json/evolutioncache/v1/{status,flush,purge,warm,warmer,warmer/tick,images/tick,critical-css,settings}`) + WP-CLI + 4-tab Bento Admin UI (live 4-card storage/warmer/image telemetry, WP-Cron health banner, precision URL purge, API key vault) + frontend/admin toolbar dropdown (incl. one-click current-page purge) |
 
 ### Installation
 
@@ -80,7 +80,7 @@ EvolutionCache v2.1 是面向**全生态 WordPress 网站**（Elementor / Hello 
 - **无许可证、无遥测、零第三方库、零前端外网请求（1A 铁律）。**
 - **100% 白帽真优化**：坚决不用假 LCP 透明 PNG 或破坏 `lcp-discovery` 的黑科技，以极低 CPU/Inode 开销冲击 Mobile & Desktop 双 98–100 分。
 - **fail-open 架构**：每个模块独立容错，出错自动回退原始 HTML，绝不白屏。
-- **AI 一等公民**：8 个 REST 端点（支持 `X-EvolutionCache-Key` 密钥头或应用密码）+ WP-CLI + [`AGENTS.md`](AGENTS.md)。
+- **AI 一等公民**：9 个 REST 端点（支持 `X-EvolutionCache-Key` 密钥头或应用密码）+ WP-CLI + [`AGENTS.md`](AGENTS.md)。
 
 ### 核心能力一览（v2.1）
 
