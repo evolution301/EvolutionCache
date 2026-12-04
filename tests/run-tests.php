@@ -144,7 +144,7 @@ file_put_contents(
 /* ================================================================== */
 
 $defs = \FeatherCache\Options::defaults();
-check( 'options: version is 2.1.5', '2.1.5' === FEATHERCACHE_VERSION );
+check( 'options: version is 2.1.6', '2.1.6' === FEATHERCACHE_VERSION );
 check( 'options: default cache_ttl is 86400 (24h)', 86400 === (int) $defs['cache_ttl'] );
 check( 'options: default js_delay_timeout is 12000', 12000 === (int) $defs['js_delay_timeout'] );
 check( 'options: default cache_swr is 86400', 86400 === (int) $defs['cache_swr'] );

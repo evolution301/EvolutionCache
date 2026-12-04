@@ -3,6 +3,12 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.1.6] - 2026-12-05
+
+### Fixed / 修复
+- **Zero-Lag Click Bypass for Already-Deferred Menu & Live Slider Buttons (`Opt\Js`)**:
+  - When `analyzeScriptPlan()` promotes a theme's header/menu script (`hello-frontend`, `astra-theme-js`, `generate-menu`, `kadence-navigation`, `site-header-boot`, etc.) to `defer`, `ec-delay-rt` skips capture-phase click blocking on `.mobile-toggle`/`.menu-toggle` buttons, and similarly skips non-Elementor slider buttons (`[id*=slider] button`, `.next-btn`, `.prev-btn`), eliminating external-script network replay delay on first tap.
+
 ## [2.1.5] - 2026-12-05
 
 ### Fixed / 修复

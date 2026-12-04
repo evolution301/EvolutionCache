@@ -77,16 +77,18 @@ final class Js {
 		// (even when js_delay_exclude is empty!) so paired inline blocks stay un-delayed, detect
 		// synchronous *-js-after inline dependents so their owner external script isn't degraded to defer,
 		// and identify dependency-safe lightweight jQuery-free TRP/menu boot scripts eligible for defer.
-		$pairedInlineIds = array();
-		$hasAfterOwners  = array();
-		$autoDeferKeys   = array();
-		$onclickFns      = array();
+		$pairedInlineIds  = array();
+		$hasAfterOwners   = array();
+		$autoDeferKeys    = array();
+		$onclickFns       = array();
+		$menuBootDeferred = false;
 		if ( 'delay' === $mode ) {
-			$pairInfo        = self::analyzeScriptPlan( $html, $delayExcludes );
-			$pairedInlineIds = $pairInfo['paired'];
-			$hasAfterOwners  = $pairInfo['has_after'];
-			$autoDeferKeys   = $pairInfo['auto_defer'];
-			$onclickFns      = $pairInfo['onclick_fns'];
+			$pairInfo         = self::analyzeScriptPlan( $html, $delayExcludes );
+			$pairedInlineIds  = $pairInfo['paired'];
+			$hasAfterOwners   = $pairInfo['has_after'];
+			$autoDeferKeys    = $pairInfo['auto_defer'];
+			$onclickFns       = $pairInfo['onclick_fns'];
+			$menuBootDeferred = ! empty( $pairInfo['menu_deferred'] );
 		}
 
 		$delayed = 0;
@@ -104,7 +106,7 @@ final class Js {
 
 		// Pass 3: Inject compact high-compatibility delay runtime (+ ATF .elementor-invisible guard when needed) before final </body>.
 		if ( 'delay' === $mode && $delayed > 0 ) {
-			$runtime = self::buildRuntime( $timeout );
+			$runtime = self::buildRuntime( $timeout, $menuBootDeferred );
 			if ( false !== stripos( $html, 'elementor-invisible' ) ) {
 				$runtime = self::buildElementorInvisibleGuard() . $runtime;
 			}
@@ -235,8 +237,9 @@ final class Js {
 			$hasAfter['wp-i18n-js']  = true;
 		}
 
-		$autoDefer = array();
-		$depRegex  = '/\b(?:jQuery|elementorFrontend|elementorModules|EvgSwiper)\b|\$\s*\(|\$\./';
+		$autoDefer        = array();
+		$menuBootDeferred = false;
+		$depRegex         = '/\b(?:jQuery|elementorFrontend|elementorModules|EvgSwiper)\b|\$\s*\(|\$\./';
 		$homeHost  = function_exists( 'home_url' ) && function_exists( 'wp_parse_url' )
 			? strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) )
 			: '';
@@ -328,16 +331,20 @@ final class Js {
 			} else {
 				$autoDefer[ 'src:' . $sc['srcLower'] ] = true;
 			}
+			if ( preg_match( '/(?:hello-frontend|hello-theme-frontend|astra-theme-js|generate-menu|kadence-navigation|nav-menu|menu-toggle|header-menu|site-header-boot|header-boot)/i', $token ) ) {
+				$menuBootDeferred = true;
+			}
 			foreach ( $pairedIds as $pid ) {
 				$paired[ $pid ] = true;
 			}
 		}
 
 		return array(
-			'paired'      => $paired,
-			'has_after'   => $hasAfter,
-			'auto_defer'  => $autoDefer,
-			'onclick_fns' => $onclickFns,
+			'paired'        => $paired,
+			'has_after'     => $hasAfter,
+			'auto_defer'    => $autoDefer,
+			'onclick_fns'   => $onclickFns,
+			'menu_deferred' => $menuBootDeferred,
 		);
 	}
 
@@ -602,9 +609,10 @@ final class Js {
 	 * Build the compact zero-eval delay scheduler runtime.
 	 * Emits setTimeout ONLY when $timeout > 0 (fixes v1.3.3 setTimeout(e,0) bug!).
 	 */
-	private static function buildRuntime( int $timeout ): string {
+	private static function buildRuntime( int $timeout, bool $menuBootDeferred = false ): string {
 		// Only schedule fallback timeout when strictly > 0 (default 12000ms; 0 = pure interaction).
-		$timerJs = ( $timeout > 0 ) ? ( 'var tm=setTimeout(go,' . $timeout . ');' ) : 'var tm=0;';
+		$timerJs       = ( $timeout > 0 ) ? ( 'var tm=setTimeout(go,' . $timeout . ');' ) : 'var tm=0;';
+		$skipLiveMenu  = $menuBootDeferred ? 'if(t.closest(".mobile-toggle,.menu-toggle,#mobileToggleBtn")&&!t.closest(".elementor-widget"))return null;' : '';
 
 		return '<script id="ec-delay-rt" data-ec-keep>!function(){'
 			. '"use strict";'
@@ -613,6 +621,7 @@ final class Js {
 			. 'function ndOc(el){var c=(el.getAttribute("onclick")||"").trim(),m=c.match(/^(?:return\s+)?(?:window\.)?([A-Za-z_$][\w$]*)\s*\(/);return!!(m&&typeof w[m[1]]!=="function")}'
 			. 'function ic(t){if(t&&t.nodeType===3)t=t.parentElement;if(!t||!t.closest)return null;'
 			. 'if(t.closest(".ec-facade,summary"))return null;'
+			. $skipLiveMenu
 			. 'var oc=t.closest("[onclick]");if(oc)return ndOc(oc)?oc:null;'
 			. 'var a=t.closest("a[href]");'
 			. 'if(a){var h=(a.getAttribute("href")||"").trim();'
@@ -620,7 +629,7 @@ final class Js {
 			. '||(a.matches&&a.matches("[aria-haspopup],[role=tab],.dropdown-toggle,.menu-toggle,.sub-menu-toggle,.ast-menu-toggle,.elementor-menu-toggle,.trp-ls-shortcode-disabled-language,[data-toggle],[data-bs-toggle],[data-wp-on--click]"))'
 			. '||!!a.closest(".trp-ls-shortcode-current-language,.trp-current-language-item__wrapper");'
 			. 'return tog?a:null}'
-			. 'if(t.closest(".faq-trigger,[class*=faq-trigger],[class*=accordion-trigger]")&&!t.closest(".elementor-widget"))return null;'
+			. 'if(t.closest(".faq-trigger,[class*=faq-trigger],[class*=accordion-trigger],[id*=slider] button,[class*=slider] button,.next-btn,.prev-btn,[data-evg-add-file]")&&!t.closest(".elementor-widget"))return null;'
 			. 'var e=t.closest("button,[role=button],[role=tab],.menu-toggle,.sub-menu-toggle,.ast-menu-toggle,.elementor-menu-toggle,.wp-block-navigation__responsive-container-open,.wp-block-navigation-submenu__toggle,.dropdown-toggle,.elementor-tab-title,[data-wp-on--click],[aria-haspopup],[aria-expanded],[aria-controls],[data-toggle],[data-bs-toggle],.trp-shortcode-arrow,.trp-current-language-item__wrapper,.trp-ls-shortcode-current-language,.trp-ls-shortcode-disabled-language,.trp-shortcode-switcher__wrapper,.trp-shortcode-overlay,.trp-language-switcher,a[href=\'#\'],a[href=\'\'],a[href^=\'javascript:\']");'
 			. 'if(!e)return null;'
 			. 'if(e.tagName==="BUTTON"){var bt=(e.getAttribute("type")||"").toLowerCase();if(bt==="submit"||(!bt&&e.form))return null}'

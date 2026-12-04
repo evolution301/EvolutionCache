@@ -4,7 +4,7 @@ Tags: performance, cache, pagespeed, brotli, lcp, core-web-vitals
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.1.5
+Stable tag: 2.1.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -32,6 +32,9 @@ EvolutionCache v2.1 面向全生态 WordPress 网站（Elementor / Hello Element
 2. 无需额外配置即可生效；后台左侧菜单 "EvolutionCache" 可查看状态、获取 AI 接管密钥或展开高级设置。
 
 == Changelog ==
+
+= 2.1.6 =
+* 当页面页头/菜单脚本已保留为 `defer` 或内联轮播脚本已原位保留时，跳过对其抽屉开关（`.mobile-toggle`/`.menu-toggle`）与轮播翻页按钮的捕获期阻塞拦截，实现首点零延迟即时响应
 
 = 2.1.5 =
 * 完善 `Opt\Js` 首次点击捕获边界：跳过原生 `<details>/<summary>`、已定义 `window[fn]` 的 `[onclick]` 与非 Elementor 轻量 FAQ 按钮（防止捕获期 `preventDefault` 吞掉即时同步展开），补齐内联原生轮播（`slider`/`carousel`/`gallery`）与含埋点注释的 `[onclick]` 定义识别
