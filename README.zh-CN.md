@@ -64,6 +64,16 @@ wp evolutioncache config
 
 详细接口规范与安全不变量请见 [AGENTS.md](AGENTS.md) 与 [docs/AI-INTEGRATION.zh-CN.md](docs/AI-INTEGRATION.zh-CN.md)。
 
+## 推荐搭配：一键 VPS 建站与迁站工具包
+
+如果你想直接获得与 EvolutionCache 实测双 100 同款的高速服务器底座，推荐先用我们配套开源的 AI 一键建站与迁站工具包搭建环境：
+
+👉 **[evolution301/wp-vps-migration-kit](https://github.com/evolution301/wp-vps-migration-kit)**
+
+- 支持 **全新空白 VPS 一键装机**、**已有 VPS 一机多站自动端口隔离**，以及从 **Cloudways / Hostinger / SiteGround** 只读 S2S 高速迁站；
+- 自动配齐 **1Panel + Docker（WordPress + MariaDB + 纯内存 Redis + PHP OPcache/JIT）+ Cloudflare 加速 + 直连容器端口的系统 WP-Cron**（绕过 80 端口 301 与 Cloudflare 403，确保 EvolutionCache 无人值守预热与 AVIF/WebP 转码全天候在线）；
+- 内置 `site-speed-core.php` 已自动识别 EvolutionCache 并优雅让出 JS 与缓存头控制权，装完即用、零冲突。
+
 ## 常见问题
 
 - **关闭整页缓存后，CSS/JS/图片优化还生效吗？** 生效！v2.0 已彻底解耦 `page_cache=0` 与前端优化管线，每个模块完全独立开关。

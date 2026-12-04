@@ -60,6 +60,12 @@ Point your agent at [`AGENTS.md`](AGENTS.md) for all endpoints, CLI flags, archi
 - [Theme & Server Compatibility](docs/COMPATIBILITY.md)
 - [Security notes](SECURITY.md) · [Changelog](CHANGELOG.md)
 
+### Recommended Companion: One-Click VPS Hosting Stack
+
+Want the exact clean, high-speed WordPress VPS foundation that EvolutionCache is engineered and benchmarked on? Pair it with our companion open-source AI deployment & migration kit:
+
+- **[evolution301/wp-vps-migration-kit](https://github.com/evolution301/wp-vps-migration-kit)** — One-click AI-guided setup for **VPS + 1Panel + Docker (WordPress + MariaDB + Redis + PHP OPcache/JIT) + Cloudflare + direct-port system WP-Cron** (bypassing OpenResty/Nginx 301 & Cloudflare 403 so EvolutionCache's background warmer and AVIF/WebP queue run 24/7). Supports fresh installs, multi-site port isolation, and read-only S2S migration from Cloudways / Hostinger / SiteGround.
+
 ### Requirements
 
 WordPress 5.8+, PHP 7.4+ (tested on PHP 7.4 / 8.2 / 8.4), Apache / Nginx / LiteSpeed (Hostinger).
@@ -101,6 +107,15 @@ curl -H "X-EvolutionCache-Key: 你的密钥" -X POST -H "Content-Type: applicati
 ```
 
 详见 [中文完整说明](README.zh-CN.md) 与 [AGENTS.md](AGENTS.md)。
+
+### 推荐搭档：一键 VPS 建站与迁站工具包
+
+还没有独立高速 VPS，或正打算把网站从 Cloudways / Hostinger / SiteGround 迁移出来？推荐搭配我们同系列的官方开源建站工具包：
+
+👉 **[wp-vps-migration-kit（GitHub 官方仓库）](https://github.com/evolution301/wp-vps-migration-kit)**
+
+- 一句 `/安装网站` 全自动搭好 **VPS + 1Panel + Docker（WordPress + MariaDB + Redis + PHP OPcache/JIT）+ Cloudflare**，支持全新建站、一机多站自动端口隔离，以及对老主机全程只读的服务器对服务器（S2S）高速迁移；
+- 内置**直连容器端口的系统 WP-Cron**（彻底绕开 80 端口 301 与 Cloudflare 403）和自动避让的通用 `mu-plugin`，装上 **EvolutionCache** 即可零冲突跑满后台自动预热、AVIF/WebP 队列与 PageSpeed 手机/桌面双 100！
 
 ## License / 许可证
 
