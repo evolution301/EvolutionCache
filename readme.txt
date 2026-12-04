@@ -4,7 +4,7 @@ Tags: performance, cache, pagespeed, brotli, lcp, core-web-vitals
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.1.0
+Stable tag: 2.1.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -32,6 +32,9 @@ EvolutionCache v2.1 面向全生态 WordPress 网站（Elementor / Hello Element
 2. 无需额外配置即可生效；后台左侧菜单 "EvolutionCache" 可查看状态、获取 AI 接管密钥或展开高级设置。
 
 == Changelog ==
+
+= 2.1.1 =
+* 修复 WP 后台管理面板与 WordPress 原生 `forms.css` 的选择器权重冲突：修复开启状态开关（`.ec-switch:checked::before`）在桌面端与手机端（`<=782px`）被原生样式撑大至 `21px/30px` 导致白圆球右凸下坠的问题，精准锁死 `40×22px` 轨道与居中 `16×16px` 圆球；同步加固数字输入框（`108×34px`）、单选卡片、行内复选框与手机端行内 `<code>` 防拆行
 
 = 2.1.0 =
 * 全生态 WordPress 通用兼容升级：深度兼容 Elementor / Hello Elementor（`elementor/editor/after_save` 与 `clear_cache` 精准/全站失效、`post-*.css` 防 FOUC、`elementor-hidden-*` 全断点响应式隐藏跳过 LCP、`frontend/element_handler_ready` 首次点击重放）、Gutenberg / FSE、Astra、Kadence、WooCommerce 图库容器与 WPML / Polylang / TranslatePress 多语种及子目录安装

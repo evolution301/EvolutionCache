@@ -649,6 +649,7 @@
 	border-radius: 4px;
 	background: var(--ec-neutral-bg);
 	color: var(--ec-ink);
+	white-space: nowrap;
 }
 
 .ec-field-control {
@@ -659,16 +660,22 @@
 	padding-block-start: 2px;
 }
 
-/* Native checkbox styled as accessible switch */
-.ec-switch {
+/* Native checkbox styled as accessible switch (high specificity beats WP forms.css desktop & <=782px rules) */
+.ec-wrap input[type="checkbox"].ec-switch {
 	appearance: none;
 	-webkit-appearance: none;
 	position: relative;
+	display: inline-block;
+	vertical-align: middle;
+	width: 40px !important;
+	height: 22px !important;
+	min-width: 40px !important;
+	min-height: 22px !important;
 	inline-size: 40px !important;
 	block-size: 22px !important;
-	min-inline-size: 40px;
 	margin: 0 !important;
 	padding: 0 !important;
+	line-height: 0 !important;
 	border-radius: 999px !important;
 	border: 1px solid #8c8f94 !important;
 	background: #dcdcde !important;
@@ -677,39 +684,52 @@
 	transition: background-color 0.16s ease, border-color 0.16s ease;
 }
 
-.ec-switch::before {
+.ec-wrap input[type="checkbox"].ec-switch::before,
+.ec-wrap input[type="checkbox"].ec-switch:checked::before {
 	content: "" !important;
-	position: absolute;
-	inset-block-start: 2px;
+	position: absolute !important;
+	float: none !important;
+	display: block !important;
+	top: 2px !important;
+	inset-block-start: 2px !important;
 	inset-inline-start: 2px;
-	inline-size: 16px;
-	block-size: 16px;
+	width: 16px !important;
+	height: 16px !important;
+	inline-size: 16px !important;
+	block-size: 16px !important;
 	margin: 0 !important;
-	border-radius: 50%;
-	background: #ffffff;
-	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+	padding: 0 !important;
+	border-radius: 50% !important;
+	background: #ffffff !important;
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22) !important;
 	transition: inset-inline-start 0.16s ease;
 }
 
-.ec-switch:checked {
+.ec-wrap input[type="checkbox"].ec-switch:checked {
 	background: var(--ec-accent) !important;
 	border-color: var(--ec-accent-hover) !important;
 }
 
-.ec-switch:checked::before {
-	inset-inline-start: 20px;
+.ec-wrap input[type="checkbox"].ec-switch:checked::before {
+	inset-inline-start: 20px !important;
 }
 
-.ec-switch:focus-visible {
+.ec-wrap input[type="checkbox"].ec-switch:focus-visible {
 	outline: 2px solid var(--ec-accent);
 	outline-offset: 2px;
 }
 
-/* Numeric & Textarea controls */
-.ec-num-input {
+/* Numeric & Textarea controls (scoped above WP forms.css input[type=number] specificity) */
+.ec-wrap input.ec-num-input {
 	inline-size: 108px;
-	padding-block: 5px;
+	width: 108px;
+	min-block-size: 34px;
+	block-size: 34px;
+	min-height: 34px;
+	height: 34px;
+	padding-block: 4px;
 	padding-inline: 10px;
+	line-height: 1.4;
 	border: 1px solid var(--ec-border-strong);
 	border-radius: var(--ec-radius-sm);
 	font-family: var(--ec-mono);
@@ -718,6 +738,7 @@
 	text-align: end;
 	color: var(--ec-ink);
 	background: var(--ec-bg);
+	box-shadow: none;
 }
 
 .ec-num-unit {
@@ -735,9 +756,10 @@
 	border-block-end: 0;
 }
 
-.ec-textarea {
+.ec-wrap textarea.ec-textarea {
 	display: block;
 	inline-size: 100%;
+	width: 100%;
 	margin-block-start: 8px;
 	padding: 10px 12px;
 	border: 1px solid var(--ec-border-strong);
@@ -747,11 +769,12 @@
 	line-height: 1.55;
 	color: var(--ec-ink);
 	background: #fcfcfd;
+	box-shadow: none;
 	resize: vertical;
 }
 
-.ec-textarea:focus,
-.ec-num-input:focus {
+.ec-wrap textarea.ec-textarea:focus,
+.ec-wrap input.ec-num-input:focus {
 	border-color: var(--ec-accent);
 	box-shadow: 0 0 0 1px var(--ec-accent);
 	outline: none;
@@ -792,8 +815,8 @@
 	box-shadow: inset 0 0 0 1px var(--ec-accent);
 }
 
-.ec-radio-card input[type="radio"] {
-	margin: 3px 0 0;
+.ec-wrap .ec-radio-card input[type="radio"] {
+	margin: 3px 0 0 !important;
 	flex: none;
 }
 
@@ -958,6 +981,11 @@
 	font-size: 13px;
 	color: var(--ec-ink);
 	cursor: pointer;
+}
+
+.ec-wrap .ec-check-inline input[type="checkbox"] {
+	margin: 0 !important;
+	flex: none;
 }
 
 /* ---------- AI / Developer Tab ---------- */

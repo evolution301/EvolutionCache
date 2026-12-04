@@ -144,7 +144,7 @@ file_put_contents(
 /* ================================================================== */
 
 $defs = \FeatherCache\Options::defaults();
-check( 'options: version is 2.1.0', '2.1.0' === FEATHERCACHE_VERSION );
+check( 'options: version is 2.1.1', '2.1.1' === FEATHERCACHE_VERSION );
 check( 'options: default js_delay_timeout is 12000', 12000 === (int) $defs['js_delay_timeout'] );
 check( 'options: default cache_swr is 86400', 86400 === (int) $defs['cache_swr'] );
 check( 'options: default purge_mode is smart', 'smart' === $defs['purge_mode'] );
@@ -920,6 +920,21 @@ check( 'boost/admin: CSS/JS assets exist and scope --ec-accent on .ec-wrap (not 
 preg_match_all( '/<svg\b[^>]*>/', $adminHtml, $adminSvgs );
 $missingSvgDims = array_filter( $adminSvgs[0], function ( $s ) { return false === strpos( $s, 'width=' ) || false === strpos( $s, 'height=' ); } );
 check( 'boost/admin: all inline <svg> carry explicit width & height attributes', ! empty( $adminSvgs[0] ) && empty( $missingSvgDims ) );
+check(
+	'v2.1.1/admin-css: .ec-switch:checked::before beats WP forms.css (16x16px thumb, float:none, top:2px, inset-inline-start:20px)',
+	false !== strpos( $adminCssSrc, '.ec-wrap input[type="checkbox"].ec-switch:checked::before' )
+		&& false !== strpos( $adminCssSrc, 'width: 16px !important;' )
+		&& false !== strpos( $adminCssSrc, 'height: 16px !important;' )
+		&& false !== strpos( $adminCssSrc, 'float: none !important;' )
+		&& false !== strpos( $adminCssSrc, 'inset-inline-start: 20px !important;' )
+);
+check(
+	'v2.1.1/admin-css: numeric inputs, inline checkboxes, radio cards & help code badges protected from WP forms.css',
+	false !== strpos( $adminCssSrc, '.ec-wrap input.ec-num-input' )
+		&& false !== strpos( $adminCssSrc, '.ec-wrap .ec-check-inline input[type="checkbox"]' )
+		&& false !== strpos( $adminCssSrc, '.ec-wrap .ec-radio-card input[type="radio"]' )
+		&& false !== strpos( $adminCssSrc, 'white-space: nowrap;' )
+);
 
 // 7.11 Deep review regressions: SafeScanner unquoted URL /, Tailwind 2xl: + escaped comma, CssMinifier comment-before-pseudo, Js *-js-after order, ImageQueue single->multi upgrade, Sections unquoted sticky, Rest::warm() immediate timestamp, frontend toast.
 $unquotedA = \FeatherCache\Html\SafeScanner::parseOpenTag( '<a href=https://example.com/>' );
@@ -3468,11 +3483,11 @@ $upgSubRaw = @shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $
 @unlink( $upgSubPath );
 $upgRes = is_string( $upgSubRaw ) ? json_decode( $upgSubRaw, true ) : null;
 check(
-	'v2.1/upgrade: Plugin::upgrade() from 2.0.1 refreshes drop-in/config.json (home_base+WPML langs), flushes old pages, schedules guard, and sets version 2.1.0',
+	'v2.1/upgrade: Plugin::upgrade() from 2.0.1 refreshes drop-in/config.json (home_base+WPML langs), flushes old pages, schedules guard, and sets current version',
 	is_array( $upgRes )
-	&& '2.1.0' === ( $upgRes['version'] ?? '' )
+	&& FEATHERCACHE_VERSION === ( $upgRes['version'] ?? '' )
 	&& true === ( $upgRes['dropin_current'] ?? false )
-	&& '2.1.0' === ( $upgRes['cfg_ver'] ?? '' )
+	&& FEATHERCACHE_VERSION === ( $upgRes['cfg_ver'] ?? '' )
 	&& '/subblog' === ( $upgRes['cfg_home_base'] ?? '' )
 	&& in_array( 'de', $upgRes['cfg_langs'] ?? array(), true )
 	&& true === ( $upgRes['had_old'] ?? false )

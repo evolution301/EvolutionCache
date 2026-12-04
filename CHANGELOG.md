@@ -3,6 +3,13 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.1.1] - 2026-12-04
+
+### Fixed / 修复
+- **WP Admin UI toggle & form control alignment (`includes/Assets/admin.css`)**:
+  - Raised selector specificity on `.ec-wrap input[type="checkbox"].ec-switch` and `:checked::before` with explicit `width/height: 16px !important`, `float: none !important`, `top: 2px !important`, and `inset-inline-start: 20px !important` so WordPress core `forms.css` (`input[type=checkbox]:checked::before` `1.3125rem`/`1.875rem`) can no longer inflate or misalign checked switch thumbs on Desktop or Mobile (`<=782px`).
+  - Scoped `.ec-wrap input.ec-num-input` (`108×34px`), `.ec-wrap textarea.ec-textarea`, `.ec-wrap .ec-radio-card input[type="radio"]`, and `.ec-wrap .ec-check-inline input[type="checkbox"]` above WP `forms.css` defaults, and prevented mobile mid-tag wrapping on `.ec-field-help code`.
+
 ## [2.1.0] - 2026-12-04
 
 ### Added / 新增
