@@ -12,8 +12,12 @@
 error_reporting( E_ALL );
 
 $fc_root = dirname( __DIR__ );                       // repo root (= plugin root)
-define( 'ABSPATH', $fc_root . '/tests/tmp/wp/' );
-define( 'WP_CONTENT_DIR', $fc_root . '/tests/tmp/wp/wp-content' );
+if ( ! defined( 'ABSPATH' ) ) {
+	define( 'ABSPATH', $fc_root . '/tests/tmp/wp/' );
+}
+if ( ! defined( 'WP_CONTENT_DIR' ) ) {
+	define( 'WP_CONTENT_DIR', $fc_root . '/tests/tmp/wp/wp-content' );
+}
 @mkdir( WP_CONTENT_DIR, 0777, true );
 @mkdir( ABSPATH, 0777, true );
 
@@ -38,6 +42,12 @@ $GLOBALS['__scheduled']      = array();
 $GLOBALS['__can_manage']     = true;
 $GLOBALS['__admin_bar']      = false;
 $GLOBALS['__home_base']      = 'https://example.test';
+$GLOBALS['__filters']        = array();
+$GLOBALS['__posts']          = array();
+$GLOBALS['__post_types']     = array();
+$GLOBALS['__permalinks']     = array();
+$GLOBALS['__taxonomies']     = array();
+$GLOBALS['__terms']          = array();
 
 function get_option( $k, $d = false ) { return array_key_exists( $k, $GLOBALS['__options'] ) ? $GLOBALS['__options'][ $k ] : $d; }
 function update_option( $k, $v, $a = null ) {
@@ -77,7 +87,58 @@ function wp_specialchars_decode( $v, $q = ENT_QUOTES ) { return htmlspecialchars
 function esc_url_raw( $v ) { return filter_var( (string) $v, FILTER_VALIDATE_URL ) ? (string) $v : ''; }
 
 function add_action( $h, $c = null, $p = 10, $a = 1 ) { $GLOBALS['__actions'][ $h ][] = $c; }
-function add_filter( $h, $c = null, $p = 10, $a = 1 ) {}
+function add_filter( $h, $c = null, $p = 10, $a = 1 ) {
+	$GLOBALS['__filters'][ $h ][ (int) $p ][] = array(
+		'cb'   => $c,
+		'args' => (int) $a,
+	);
+}
+if ( ! function_exists( 'apply_filters' ) ) {
+	function apply_filters( $tag, $value, ...$args ) {
+		if ( empty( $GLOBALS['__filters'][ $tag ] ) || ! is_array( $GLOBALS['__filters'][ $tag ] ) ) {
+			return $value;
+		}
+		ksort( $GLOBALS['__filters'][ $tag ] );
+		foreach ( $GLOBALS['__filters'][ $tag ] as $callbacks ) {
+			foreach ( $callbacks as $entry ) {
+				if ( isset( $entry['cb'] ) && is_callable( $entry['cb'] ) ) {
+					$allArgs = array_merge( array( $value ), $args );
+					$slice   = array_slice( $allArgs, 0, max( 1, (int) $entry['args'] ) );
+					$value   = call_user_func_array( $entry['cb'], $slice );
+				}
+			}
+		}
+		return $value;
+	}
+}
+if ( ! function_exists( 'get_post' ) ) {
+	function get_post( $post = null ) {
+		$id = is_object( $post ) && isset( $post->ID ) ? (int) $post->ID : (int) $post;
+		return $GLOBALS['__posts'][ $id ] ?? null;
+	}
+}
+if ( ! function_exists( 'get_post_type_object' ) ) {
+	function get_post_type_object( $post_type ) {
+		return $GLOBALS['__post_types'][ (string) $post_type ] ?? null;
+	}
+}
+if ( ! function_exists( 'get_permalink' ) ) {
+	function get_permalink( $post = 0 ) {
+		$id = is_object( $post ) && isset( $post->ID ) ? (int) $post->ID : (int) $post;
+		return $GLOBALS['__permalinks'][ $id ] ?? false;
+	}
+}
+if ( ! function_exists( 'taxonomy_exists' ) ) {
+	function taxonomy_exists( $taxonomy ) {
+		return ! empty( $GLOBALS['__taxonomies'][ (string) $taxonomy ] );
+	}
+}
+if ( ! function_exists( 'get_terms' ) ) {
+	function get_terms( $args = array() ) {
+		$tax = is_array( $args ) && isset( $args['taxonomy'] ) ? (string) $args['taxonomy'] : '';
+		return $GLOBALS['__terms'][ $tax ] ?? array();
+	}
+}
 function remove_action( $h, $c = null, $p = 10 ) {}
 function is_admin() { return false; }
 function is_admin_bar_showing() { return ! empty( $GLOBALS['__admin_bar'] ); }

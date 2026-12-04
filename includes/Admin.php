@@ -119,15 +119,21 @@ final class Admin {
 		wp_enqueue_script( 'evolutioncache-admin', $base . 'admin.js', array(), FEATHERCACHE_VERSION, true );
 
 		$warmer = Warmer::status();
+		$hasRem = ! empty( $warmer['has_remaining'] );
 		wp_localize_script(
 			'evolutioncache-admin',
 			'ecAdminConfig',
 			array(
-				'warmerUrl'       => rest_url( 'evolutioncache/v1/warmer' ),
-				'restNonce'       => wp_create_nonce( 'wp_rest' ),
-				'warmerRunning'   => ! empty( $warmer['running'] ),
-				'warmerUpdatedAt' => (int) ( $warmer['updated_at'] ?? 0 ),
-				'fcMsg'           => isset( $_GET['fc-msg'] ) ? sanitize_key( wp_unslash( $_GET['fc-msg'] ) ) : '',
+				'warmerUrl'             => rest_url( 'evolutioncache/v1/warmer' ),
+				'warmerTickUrl'         => rest_url( 'evolutioncache/v1/warmer/tick' ),
+				'restNonce'             => wp_create_nonce( 'wp_rest' ),
+				'warmerRunning'         => ! empty( $warmer['running'] ),
+				'warmerPending'         => ! empty( $warmer['pending'] ),
+				'warmerHasRemaining'    => $hasRem,
+				'warmerLoopbackBlocked' => ! empty( $warmer['loopback_blocked'] ),
+				'cliServer'             => ( 'cli-server' === PHP_SAPI ),
+				'warmerUpdatedAt'       => (int) ( $warmer['updated_at'] ?? 0 ),
+				'fcMsg'                 => isset( $_GET['fc-msg'] ) ? sanitize_key( wp_unslash( $_GET['fc-msg'] ) ) : '',
 				'i18n'          => array(
 					'copied'        => '已复制',
 					'copy'          => '复制',
@@ -342,10 +348,16 @@ final class Admin {
 		}
 		check_admin_referer( 'feathercache_warm' );
 
-		// Schedule at time() (<= microtime(true)) so spawn_cron() immediately dispatches the ready event!
+		// Persist pending/reset state BEFORE scheduling WP-Cron / spawn_cron so the spawned worker never races stale state.
+		Warmer::requestWarm( 0, true, array(), true, false );
+
+		// Schedule at time() (<= microtime(true)) so WP-Cron / system cron immediately picks up the ready event!
 		wp_schedule_single_event( time(), Warmer::CRON_NOW, array( 0, true ) );
-		if ( function_exists( 'spawn_cron' ) ) {
-			spawn_cron();
+		if ( ! ( defined( 'DISABLE_WP_CRON' ) && constant( 'DISABLE_WP_CRON' ) )
+			&& 'cli-server' !== PHP_SAPI
+			&& 'cli' !== PHP_SAPI
+			&& function_exists( 'spawn_cron' ) ) {
+			@spawn_cron();
 		}
 
 		$tab = self::requestedTabFromPost();
@@ -403,6 +415,15 @@ final class Admin {
 
 		$res = PurgeIndex::purgeUrls( $clean, $soft );
 
+		if ( ! $soft && ! empty( $res['urls'] ) && class_exists( Warmer::class ) ) {
+			$abs = array();
+			foreach ( $res['urls'] as $p ) {
+				$abs[] = Dropin::canonicalHomeUrl( (string) $p );
+			}
+			Warmer::enqueuePriority( $abs );
+			Warmer::requestWarm( 0, false );
+		}
+
 		wp_safe_redirect(
 			add_query_arg(
 				array(
@@ -435,14 +456,22 @@ final class Admin {
 			$path = '/';
 		}
 
-		PurgeIndex::purgeUrls( array( $path ), false );
+		$res = PurgeIndex::purgeUrls( array( $path ), false );
+		if ( ! empty( $res['urls'] ) && class_exists( Warmer::class ) ) {
+			$abs = array();
+			foreach ( $res['urls'] as $p ) {
+				$abs[] = Dropin::canonicalHomeUrl( (string) $p );
+			}
+			Warmer::enqueuePriority( $abs );
+			Warmer::requestWarm( 0, false );
+		}
 		self::setUserToast( 'EvolutionCache：已精准清除当前页缓存（' . $path . '）。' );
 
 		if ( is_string( $referer ) && '' !== $referer ) {
 			wp_safe_redirect( $referer );
 			exit;
 		}
-		wp_safe_redirect( home_url( $path ) );
+		wp_safe_redirect( Dropin::canonicalHomeUrl( $path ) );
 		exit;
 	}
 
@@ -659,10 +688,12 @@ final class Admin {
 			$pillLabel = 'Drop-in 未安装';
 		}
 
-		// Warmer percentage.
+		// Warmer percentage & cron health.
 		$wTotal     = (int) $warmer['total'];
 		$wCompleted = $wTotal > 0 ? min( (int) $warmer['done'] + (int) $warmer['skipped'] + (int) $warmer['failed'], $wTotal ) : 0;
 		$wPct       = $wTotal > 0 ? (int) round( ( $wCompleted / $wTotal ) * 100 ) : 0;
+		$wActive    = ! empty( $warmer['running'] ) || ! empty( $warmer['pending'] ) || ! empty( $warmer['has_remaining'] );
+		$cronHealth = ( isset( $warmer['cron_health'] ) && is_array( $warmer['cron_health'] ) ) ? $warmer['cron_health'] : Warmer::cronHealth();
 
 		// Action banner text (from fc-msg or user toast transient).
 		$banner = self::resolveActionBanner();
@@ -679,6 +710,7 @@ final class Admin {
 		$restFlush   = rest_url( 'evolutioncache/v1/flush' );
 		$restWarm    = rest_url( 'evolutioncache/v1/warm' );
 		$restWarmer  = rest_url( 'evolutioncache/v1/warmer' );
+		$restTick    = rest_url( 'evolutioncache/v1/warmer/tick' );
 		$restCrit    = rest_url( 'evolutioncache/v1/critical-css' );
 		$restSett    = rest_url( 'evolutioncache/v1/settings' );
 
@@ -768,6 +800,42 @@ final class Admin {
 				</div>
 			<?php endif; ?>
 
+			<?php if ( ! empty( $cronHealth['needs_notice'] ) ) : ?>
+				<?php
+				$cronSnippet = '* * * * * curl -s "' . Dropin::canonicalHomeUrl( '/wp-cron.php?doing_wp_cron' ) . "\" >/dev/null 2>&1\n"
+					. '# 或通过 REST 触发：curl -s -X POST -H "X-EvolutionCache-Key: YOUR_API_KEY" "' . $restWarm . '"';
+				if ( ! empty( $cronHealth['disabled'] ) ) {
+					$cronTitle = '检测到 DISABLE_WP_CRON 已开启（WP-Cron 未自动运行）';
+					$cronBody  = '当前未检测到近期 WP-Cron 心跳。EvolutionCache 已开启后台自动预热（访客请求结束或打开本面板时将自动推进队列，零前台 TTFB 阻塞）；如需无人值守定时巡检，建议配置系统 Cron。';
+				} elseif ( ! empty( $cronHealth['loopback_blocked'] ) ) {
+					$cronTitle = '检测到服务器回环请求受限（已自动切换无阻塞协同预热）';
+					$cronBody  = '站点回环抓取 WP-Cron / Sitemap 受阻（如 WAF 403 或本地单线程服务）。打开本管理页时将自动协同推进预热，亦可使用系统 Cron 或 WP-CLI 定时运行。';
+				} else {
+					$cronTitle = 'WP-Cron 近期未检测到运行心跳';
+					$cronBody  = 'WP-Cron 调度已逾期或尚未触发。EvolutionCache 仍会在后台自动推进待预热队列，您也可以配置系统 Cron 保障每小时准时巡检。';
+				}
+				?>
+				<div class="ec-cron-notice" role="status">
+					<div class="ec-cron-notice-main">
+						<div class="ec-cron-notice-title">
+							<svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M10 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm1 11H9V9h2v4zm0-6H9V5h2v2z"/></svg>
+							<span><?php echo esc_html( $cronTitle ); ?></span>
+						</div>
+						<p class="ec-cron-notice-desc"><?php echo esc_html( $cronBody ); ?></p>
+					</div>
+					<details class="ec-cron-notice-details">
+						<summary>查看推荐系统 Cron / REST 命令</summary>
+						<div class="ec-code-block" style="margin-top:8px">
+							<div class="ec-code-head">
+								<span>crontab · WP-Cron / REST 触发</span>
+								<button type="button" class="ec-code-copy" data-ec-copy-target="ec-code-cron">复制</button>
+							</div>
+							<pre id="ec-code-cron" class="ec-code-pre"><?php echo esc_html( $cronSnippet ); ?></pre>
+						</div>
+					</details>
+				</div>
+			<?php endif; ?>
+
 			<!-- 4-Column Bento Telemetry Strip -->
 			<section class="ec-bento" aria-label="运行遥测概览">
 				<!-- Card 1: Delivery & Compression -->
@@ -807,20 +875,22 @@ final class Admin {
 				<article class="ec-kpi">
 					<div class="ec-kpi-head">
 						<span class="ec-kpi-label">断点游标预热</span>
-						<span id="ec-warmer-pill" class="ec-pill <?php echo ! empty( $warmer['running'] ) ? 'ec-pill--info' : 'ec-pill--muted'; ?>">
+						<span id="ec-warmer-pill" class="ec-pill <?php echo $wActive ? 'ec-pill--info' : 'ec-pill--muted'; ?>">
 							<span class="ec-pill-dot" aria-hidden="true"></span>
-							<span id="ec-warmer-pill-text"><?php echo ! empty( $warmer['running'] ) ? '预热运行中' : '预热空闲'; ?></span>
+							<span id="ec-warmer-pill-text"><?php echo $wActive ? '预热运行中' : '预热空闲'; ?></span>
 						</span>
 					</div>
 					<div>
 						<div class="ec-kpi-value ec-num" id="ec-warmer-pct"><?php echo $wTotal > 0 ? esc_html( $wPct . '%' ) : '—'; ?></div>
 						<div class="ec-progress" role="progressbar" aria-label="预热进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="<?php echo esc_attr( (string) $wPct ); ?>" style="margin-top:8px">
-							<div id="ec-warmer-bar" class="ec-progress-bar <?php echo ( empty( $warmer['running'] ) && $wTotal > 0 && $wPct >= 100 ) ? 'ec-progress-bar--ok' : ''; ?>" style="inline-size:<?php echo esc_attr( (string) $wPct ); ?>%"></div>
+							<div id="ec-warmer-bar" class="ec-progress-bar <?php echo ( ! $wActive && $wTotal > 0 && $wPct >= 100 ) ? 'ec-progress-bar--ok' : ''; ?>" style="inline-size:<?php echo esc_attr( (string) $wPct ); ?>%"></div>
 						</div>
 					</div>
 					<div class="ec-kpi-meta ec-num" id="ec-warmer-meta">
 						<?php if ( $wTotal > 0 ) : ?>
 							已暖 <?php echo esc_html( (string) $warmer['done'] ); ?> · 跳过已热 <?php echo esc_html( (string) $warmer['skipped'] ); ?> · 失败 <?php echo esc_html( (string) $warmer['failed'] ); ?> / 总计 <?php echo esc_html( (string) $wTotal ); ?>
+						<?php elseif ( $wActive ) : ?>
+							后台预热队列已就绪，正在自动推进…
 						<?php else : ?>
 							上次预热：<?php echo esc_html( $lastWarm ? date_i18n( 'Y-m-d H:i', $lastWarm ) : '尚未执行' ); ?>
 						<?php endif; ?>
@@ -1327,7 +1397,7 @@ final class Admin {
 					<div class="ec-card-head">
 						<div>
 							<h2 class="ec-card-title">AI 接管认证密钥 (X-EvolutionCache-Key)</h2>
-							<p class="ec-card-desc">供外部 AI 代理、部署脚本与 CI/CD 无需 Cookie 即可安全调用全部 7 个管理端点。</p>
+							<p class="ec-card-desc">供外部 AI 代理、部署脚本与 CI/CD 无需 Cookie 即可安全调用全部 8 个管理端点。</p>
 						</div>
 					</div>
 					<div class="ec-card-body">
@@ -1384,11 +1454,11 @@ final class Admin {
 					</div>
 				</div>
 
-				<!-- Card 4C: 7 REST Endpoints Reference -->
+				<!-- Card 4C: 8 REST Endpoints Reference -->
 				<div class="ec-card">
 					<div class="ec-card-head">
 						<div>
-							<h2 class="ec-card-title">REST API 端点参考（7 个接口）</h2>
+							<h2 class="ec-card-title">REST API 端点参考（8 个接口）</h2>
 							<p class="ec-card-desc">支持 <code>X-EvolutionCache-Key</code>、WordPress Application Password 或登录态 Cookie + Nonce 鉴权。</p>
 						</div>
 					</div>
@@ -1425,7 +1495,12 @@ final class Admin {
 								<tr>
 									<td><span class="ec-method ec-method--get">GET</span></td>
 									<td><code><?php echo esc_html( $restWarmer ); ?></code></td>
-									<td>实时读取预热队列进度（<code>running</code> / <code>done</code> / <code>skipped</code> / <code>failed</code>）</td>
+									<td>实时读取预热队列进度（<code>running</code> / <code>pending</code> / <code>done</code> / <code>skipped</code> / <code>failed</code>）</td>
+								</tr>
+								<tr>
+									<td><span class="ec-method ec-method--post">POST</span></td>
+									<td><code><?php echo esc_html( $restTick ); ?></code></td>
+									<td><code>{"budget":6,"clientWarmed":[]}</code> — 推进单次有界预热切片（支持签名回环与阻塞回环协同批处理）</td>
 								</tr>
 								<tr>
 									<td><span class="ec-method ec-method--post">POST</span></td>

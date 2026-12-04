@@ -3,6 +3,29 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.1.0] - 2026-12-04
+
+### Added / 新增
+- **Universal WordPress & Elementor / Hello Elementor Compatibility**:
+  - Added Elementor editor/template invalidation (`elementor/editor/after_save`, `elementor/core/files/clear_cache`, `elementor_library` full flush) and builder preview query bypass (`elementor-preview`, `fl_builder`, `et_fb`, `bricks`, `vc_editable`, etc.).
+  - Added WPML & Polylang directory prefix auto-discovery alongside TranslatePress, plus canonical `home_base` subdirectory support across `KeyNormalizer`, `Dropin`, `CacheStore`, `PurgeHooks`, `Warmer`, `Rest`, and `Admin` (`Dropin::canonicalHomeUrl()` immune to multilingual `home_url()` filter pollution).
+  - Hardened `Opt\Images` against `elementor-hidden-{widescreen,desktop,laptop,tablet_extra,tablet,mobile_extra,mobile}` responsive widgets and fragile `<picture>` containers (`wp-block-cover`, `wp-block-media-text__media`, `woocommerce-product-gallery__image`, Swiper/Slick/Owl/Splide slides).
+  - Hardened `Opt\Sections` `content-visibility: auto` skips for Elementor sticky/motion/entrance-animation/fixed/popup containers, and `Opt\Css` fail-open protection for Elementor `post-*.css` & `@import` stylesheets.
+- **First-Click Ready JS Engine (`Opt\Js`)**:
+  - Auto-promotes zero-dependency lightweight language switchers & theme nav scripts (TranslatePress v3 clickable switcher, Hello Elementor, Astra/GeneratePress/Kadence nav menus — including WP 6.3+ `strategy => 'defer'` scripts) to `defer` while keeping their paired `*-js-extra`/`*-js-before` inline blocks intact.
+  - Upgraded delayed JS runtime for ES Modules (`modulepreload`, dynamic `import()` and `import.meta` document-context execution, `crossorigin` preservation), Elementor `frontend/element_handler_ready` & WordPress Interactivity API async hydration first-click/hover/keyboard replay.
+- **Autonomous Multi-Layer Cache Warmer (`Warmer` + `POST /warmer/tick`)**:
+  - Added `POST /wp-json/evolutioncache/v1/warmer/tick` (8th REST endpoint) supporting both admin auth and 30s-window HMAC-SHA256 signed internal loopback headers.
+  - Added post-response FastCGI/LiteSpeed zero-TTFB slice execution, signed loopback self-chaining with exponential cooldown (15m → 1h → 6h), Admin UI browser-assisted warming fallback when server loopback is blocked or on `cli-server`, non-intrusive WP-Cron health banner, and DB post/page discovery fallback.
+
+### Fixed / 修复
+- **Warmer priority-splice retry loop (P0)**: kept `total` uninflated on retry + mid-cursor splice and derived `has_remaining` from actual cursor vs item count so completed queues always converge cleanly to 100%.
+- **Warmer loopback block latch & shutdown churn (P0)**: replaced permanent `loopback_blocked` latch with timed cooldown (`loopback_blocked_until`, re-probed on manual reset or post-cooldown cron) and short-circuited `maybeRunPostResponseTick()` while blocked.
+- **Already-`defer`ed scripts demotion (P1)**: prevented WP 6.3+ `defer` lightweight switcher/theme scripts and their `*-js-extra` inline blocks from being demoted to `text/ec-delay`.
+- **Multilingual `home_url()` pollution & subdirectory double-prefixing (P1)**: centralized raw-option `Dropin::canonicalHomeUrl()` & `Dropin::homeBase()` across `CacheStore::urlToPath()`, `Warmer`, `PurgeHooks`, `Rest::purge()`, and `Admin`.
+- **Warm scheduling race & synchronous `/warmer/tick` double-slice (P1)**: persisted `requestWarm()` before `CRON_NOW`/`spawn_cron()`, guarded `spawn_cron()` on `DISABLE_WP_CRON`/`cli-server`, added request-lifetime `$ranSliceInRequest` guard, and emitted `Content-Length` + `Connection: close` before async `*_finish_request()`.
+- **Loopback HTTP status handling & `@media`/`@import` fail-open (P1)**: treated only 2xx as loopback success (pure backoff on 429; failure/cooldown on 3xx/4xx/5xx/network error) and skipped whole-inline `@media` wrapping on `@import` stylesheets.
+
 ## [2.0.1] - 2026-12-04
 
 ### Added / 新增

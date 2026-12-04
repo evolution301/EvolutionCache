@@ -71,6 +71,16 @@ final class Rest {
 
 		register_rest_route(
 			'evolutioncache/v1',
+			'/warmer/tick',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => array( __CLASS__, 'canManageOrSignedTick' ),
+				'callback'            => array( __CLASS__, 'warmerTick' ),
+			)
+		);
+
+		register_rest_route(
+			'evolutioncache/v1',
 			'/critical-css',
 			array(
 				'methods'             => 'POST',
@@ -112,11 +122,42 @@ final class Rest {
 	}
 
 	/**
+	 * Authorize /warmer/tick via manage_options / X-EvolutionCache-Key OR a valid
+	 * HMAC-SHA256 signed loopback header pair within a 30s replay window.
+	 *
+	 * @param \WP_REST_Request|null $request
+	 */
+	public static function canManageOrSignedTick( $request = null ): bool {
+		if ( self::canManage( $request ) ) {
+			return true;
+		}
+		$ts  = '';
+		$sig = '';
+		if ( is_object( $request ) && method_exists( $request, 'get_header' ) ) {
+			$ts  = (string) $request->get_header( 'x-evolutioncache-warm-ts' );
+			if ( '' === $ts ) {
+				$ts = (string) $request->get_header( 'x-evolutioncache-warm-timestamp' );
+			}
+			$sig = (string) $request->get_header( 'x-evolutioncache-warm-sig' );
+		}
+		if ( '' === $ts && isset( $_SERVER['HTTP_X_EVOLUTIONCACHE_WARM_TS'] ) ) {
+			$ts = (string) $_SERVER['HTTP_X_EVOLUTIONCACHE_WARM_TS'];
+		} elseif ( '' === $ts && isset( $_SERVER['HTTP_X_EVOLUTIONCACHE_WARM_TIMESTAMP'] ) ) {
+			$ts = (string) $_SERVER['HTTP_X_EVOLUTIONCACHE_WARM_TIMESTAMP'];
+		}
+		if ( '' === $sig && isset( $_SERVER['HTTP_X_EVOLUTIONCACHE_WARM_SIG'] ) ) {
+			$sig = (string) $_SERVER['HTTP_X_EVOLUTIONCACHE_WARM_SIG'];
+		}
+		return Warmer::verifyTickHeaders( $ts, $sig );
+	}
+
+	/**
 	 * GET /evolutioncache/v1/status
 	 */
 	public static function status() {
 		$sett   = Options::all();
 		$stats  = CacheStore::stats();
+		$warmer = Warmer::status();
 		$dropin = 'missing';
 		if ( Dropin::foreignDropinExists() ) {
 			$dropin = 'conflict';
@@ -148,13 +189,17 @@ final class Rest {
 				'images'             => ( class_exists( '\\FeatherCache\\Opt\\ImageQueue' ) && method_exists( Opt\ImageQueue::class, 'status' ) ) ? Opt\ImageQueue::status() : array(),
 				'last_flush'         => (int) get_option( 'feathercache_last_flush' ),
 				'last_warm'          => (int) get_option( 'feathercache_last_warm' ),
-				'warmer'             => Warmer::status(),
+				'pending'            => ! empty( $warmer['pending'] ),
+				'loopback_blocked'   => ! empty( $warmer['loopback_blocked'] ),
+				'cron_health'        => $warmer['cron_health'] ?? Warmer::cronHealth(),
+				'warmer'             => $warmer,
 				'endpoints'          => array(
 					'status'       => rest_url( 'evolutioncache/v1/status' ),
 					'flush'        => rest_url( 'evolutioncache/v1/flush' ),
 					'purge'        => rest_url( 'evolutioncache/v1/purge' ),
 					'warm'         => rest_url( 'evolutioncache/v1/warm' ),
 					'warmer'       => rest_url( 'evolutioncache/v1/warmer' ),
+					'warmer_tick'  => rest_url( 'evolutioncache/v1/warmer/tick' ),
 					'critical_css' => rest_url( 'evolutioncache/v1/critical-css' ),
 					'settings'     => rest_url( 'evolutioncache/v1/settings' ),
 				),
@@ -223,6 +268,15 @@ final class Rest {
 
 		$res = PurgeIndex::purgeUrls( $clean, $soft );
 
+		if ( ! $soft && ! empty( $res['urls'] ) && class_exists( Warmer::class ) ) {
+			$abs = array();
+			foreach ( $res['urls'] as $p ) {
+				$abs[] = Dropin::canonicalHomeUrl( (string) $p );
+			}
+			Warmer::enqueuePriority( $abs );
+			Warmer::requestWarm( 0, false );
+		}
+
 		return rest_ensure_response(
 			array(
 				'ok'           => true,
@@ -249,21 +303,31 @@ final class Rest {
 		$reset = $request->get_param( 'reset' );
 		$reset = ( null === $reset ) ? true : (bool) $reset;
 
-		// Schedule at time() (<= microtime(true)) so spawn_cron() immediately picks up the ready event!
-		wp_schedule_single_event( time(), Warmer::CRON_NOW, array( $limit, $reset ) );
-		if ( function_exists( 'spawn_cron' ) ) {
-			spawn_cron();
-		}
+		// Persist pending/reset state BEFORE scheduling WP-Cron / spawn_cron so the spawned worker never races stale state.
+		Warmer::requestWarm( $limit, $reset, array(), true, false );
 
+		// Schedule at time() (<= microtime(true)) so WP-Cron / system cron immediately picks up the ready event!
+		wp_schedule_single_event( time(), Warmer::CRON_NOW, array( $limit, $reset ) );
+		if ( ! ( defined( 'DISABLE_WP_CRON' ) && constant( 'DISABLE_WP_CRON' ) )
+			&& 'cli-server' !== PHP_SAPI
+			&& 'cli' !== PHP_SAPI
+			&& function_exists( 'spawn_cron' ) ) {
+			@spawn_cron();
+		}
+		$wStatus        = Warmer::status();
 		$effectiveLimit = $limit > 0 ? $limit : ( (int) Options::all()['warmer_limit'] ?: 100 );
 
 		return rest_ensure_response(
 			array(
-				'ok'      => true,
-				'action'  => 'warm',
-				'limit'   => $effectiveLimit,
-				'reset'   => $reset,
-				'message' => 'Warm-up scheduled (spawned asynchronously via WP-Cron).',
+				'ok'               => true,
+				'action'           => 'warm',
+				'limit'            => $effectiveLimit,
+				'reset'            => $reset,
+				'pending'          => ! empty( $wStatus['pending'] ),
+				'loopback_blocked' => ! empty( $wStatus['loopback_blocked'] ),
+				'cron_health'      => $wStatus['cron_health'] ?? Warmer::cronHealth(),
+				'warmer'           => $wStatus,
+				'message'          => 'Warm-up scheduled (spawned asynchronously via WP-Cron / autonomous background queue).',
 			)
 		);
 	}
@@ -273,6 +337,68 @@ final class Rest {
 	 */
 	public static function warmer() {
 		return rest_ensure_response( Warmer::status() );
+	}
+
+	/**
+	 * POST /evolutioncache/v1/warmer/tick — execute one bounded warmer slice
+	 * or verify client-warmed URLs and emit the next client batch when loopback is blocked.
+	 *
+	 * @param \WP_REST_Request|null $request
+	 */
+	public static function warmerTick( $request = null ) {
+		$budget       = Warmer::TICK_BUDGET;
+		$clientWarmed = array();
+		$async        = false;
+
+		if ( is_object( $request ) && method_exists( $request, 'get_param' ) ) {
+			$rawBudget = $request->get_param( 'budget' );
+			if ( null !== $rawBudget && '' !== $rawBudget ) {
+				$budget = min( 15, max( 1, absint( $rawBudget ) ) );
+			}
+			$rawCw = $request->get_param( 'clientWarmed' );
+			if ( null === $rawCw ) {
+				$rawCw = $request->get_param( 'client_warmed' );
+			}
+			if ( is_array( $rawCw ) ) {
+				foreach ( array_slice( $rawCw, 0, 20 ) as $cw ) {
+					if ( is_string( $cw ) && '' !== trim( $cw ) ) {
+						$clientWarmed[] = trim( $cw );
+					}
+				}
+			}
+			$async = (bool) $request->get_param( 'async' );
+		}
+
+		if ( $async && 'cli-server' !== PHP_SAPI && 'cli' !== PHP_SAPI
+			&& ( function_exists( 'litespeed_finish_request' ) || function_exists( 'fastcgi_finish_request' ) ) ) {
+			if ( function_exists( 'ignore_user_abort' ) ) {
+				@ignore_user_abort( true );
+			}
+			$payload = (string) wp_json_encode( array( 'ok' => true, 'accepted' => true ) );
+			if ( ! headers_sent() ) {
+				if ( function_exists( 'status_header' ) ) {
+					status_header( 200 );
+				}
+				header( 'Content-Type: application/json; charset=utf-8' );
+				header( 'Content-Length: ' . strlen( $payload ) );
+				header( 'Connection: close' );
+			}
+			echo $payload;
+			if ( function_exists( 'litespeed_finish_request' ) ) {
+				@litespeed_finish_request();
+			} elseif ( function_exists( 'fastcgi_finish_request' ) ) {
+				@fastcgi_finish_request();
+			}
+			$st = Warmer::tick( $budget, $clientWarmed );
+			if ( Warmer::shouldChainLoopback( $st ) ) {
+				Warmer::dispatchSignedLoopbackTick();
+			}
+			exit;
+		}
+
+		$st = Warmer::tick( $budget, $clientWarmed );
+		unset( $st['lock_busy'] );
+		return rest_ensure_response( $st );
 	}
 
 	/**

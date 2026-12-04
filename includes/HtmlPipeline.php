@@ -139,7 +139,9 @@ final class HtmlPipeline {
 			$cssActive   = self::isCssActive( $sett );
 			$imgActive   = self::isImagesActive( $sett );
 			$embedActive = ! isset( $sett['embed_facade'] ) || ! empty( $sett['embed_facade'] );
-			$secActive   = ( ! isset( $sett['section_cv_auto'] ) || ! empty( $sett['section_cv_auto'] ) ) || ! empty( $sett['speculation_rules'] );
+			$secActive   = ( ! isset( $sett['section_cv_auto'] ) || ! empty( $sett['section_cv_auto'] ) )
+				|| ! empty( $sett['speculation_rules'] )
+				|| ( null !== $ctx && $ctx->hasSpeculationRules );
 			$a11yActive  = ! isset( $sett['a11y_fix'] ) || ! empty( $sett['a11y_fix'] );
 			$jsActive    = 'off' !== (string) ( $sett['js_mode'] ?? 'delay' );
 			$minifyHtml  = ! empty( $sett['minify_html'] );

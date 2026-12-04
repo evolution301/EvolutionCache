@@ -117,16 +117,32 @@ final class Updater {
 	 * domains (and scoped to this repository when on github.com / api.github.com / codeload).
 	 */
 	public static function isAllowedPackageUrl( string $url ): bool {
-		$parts = parse_url( $url );
-		if ( ! is_array( $parts ) ) {
+		if ( '' === $url || false !== strpos( $url, '\\' ) ) {
 			return false;
 		}
+		$parts = parse_url( $url );
+		if ( ! is_array( $parts ) || isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
+			return false;
+		}
+		$schemeEnd = strpos( $url, '://' );
+		if ( false === $schemeEnd ) {
+			return false;
+		}
+		$afterScheme = substr( $url, $schemeEnd + 3 );
+		$authority   = substr( $afterScheme, 0, strcspn( $afterScheme, '/?#' ) );
+		if ( false !== strpos( $authority, '@' ) ) {
+			return false;
+		}
+
 		$scheme = strtolower( (string) ( $parts['scheme'] ?? '' ) );
 		$host   = strtolower( (string) ( $parts['host'] ?? '' ) );
 		$port   = isset( $parts['port'] ) ? (int) $parts['port'] : 443;
 		$path   = (string) ( $parts['path'] ?? '' );
 
 		if ( 'https' !== $scheme || 443 !== $port || ! in_array( $host, self::ALLOWED_HOSTS, true ) ) {
+			return false;
+		}
+		if ( 1 === preg_match( '#(^|/)\.\.(?:/|$)#', $path ) || 1 === preg_match( '#(^|/)\.\.(?:/|$)#', rawurldecode( $path ) ) ) {
 			return false;
 		}
 		if ( 'github.com' === $host || 'codeload.github.com' === $host ) {
@@ -243,7 +259,7 @@ final class Updater {
 		$headers = array(
 			'Accept'               => 'application/vnd.github+json',
 			'X-GitHub-Api-Version' => '2022-11-28',
-			'User-Agent'           => 'EvolutionCache/' . ( defined( 'FEATHERCACHE_VERSION' ) ? FEATHERCACHE_VERSION : '2.0.1' ),
+			'User-Agent'           => 'EvolutionCache/' . ( defined( 'FEATHERCACHE_VERSION' ) ? FEATHERCACHE_VERSION : '2.1.0' ),
 		);
 		$token = self::optionalToken();
 		if ( '' !== $token ) {
@@ -326,7 +342,7 @@ final class Updater {
 			wp_update_plugins();
 		}
 
-		$current = defined( 'FEATHERCACHE_VERSION' ) ? FEATHERCACHE_VERSION : '2.0.1';
+		$current = defined( 'FEATHERCACHE_VERSION' ) ? FEATHERCACHE_VERSION : '2.1.0';
 		$latest  = is_array( $release ) ? (string) $release['version'] : '';
 		return array(
 			'ok'               => is_array( $release ),
@@ -344,7 +360,7 @@ final class Updater {
 	 * @return array{enabled:bool,current:string,latest:string,update_available:bool,checked_at:int,url:string,auto_update:bool,error:bool}
 	 */
 	public static function status(): array {
-		$current = defined( 'FEATHERCACHE_VERSION' ) ? FEATHERCACHE_VERSION : '2.0.1';
+		$current = defined( 'FEATHERCACHE_VERSION' ) ? FEATHERCACHE_VERSION : '2.1.0';
 		$cached  = function_exists( 'get_site_transient' ) ? get_site_transient( self::CACHE_KEY ) : false;
 		$hasData = is_array( $cached ) && empty( $cached['_error'] ) && ! empty( $cached['version'] );
 		$latest  = $hasData ? (string) $cached['version'] : '';
@@ -378,7 +394,7 @@ final class Updater {
 		}
 
 		$base    = self::pluginBasename();
-		$current = defined( 'FEATHERCACHE_VERSION' ) ? FEATHERCACHE_VERSION : '2.0.1';
+		$current = defined( 'FEATHERCACHE_VERSION' ) ? FEATHERCACHE_VERSION : '2.1.0';
 
 		$item               = new \stdClass();
 		$item->id           = self::REPO_URL;
@@ -557,12 +573,35 @@ final class Updater {
 	 */
 	public static function attachOptionalAuth( array $args, string $url ): array {
 		$token = self::optionalToken();
-		if ( '' === $token ) {
+		if ( '' === $token || '' === $url || false !== strpos( $url, '\\' ) ) {
 			return $args;
 		}
 		$parts = parse_url( $url );
-		$host  = strtolower( (string) ( $parts['host'] ?? '' ) );
-		$path  = (string) ( $parts['path'] ?? '' );
+		if ( ! is_array( $parts ) || isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
+			return $args;
+		}
+		$schemeEnd = strpos( $url, '://' );
+		if ( false === $schemeEnd ) {
+			return $args;
+		}
+		$afterScheme = substr( $url, $schemeEnd + 3 );
+		$authority   = substr( $afterScheme, 0, strcspn( $afterScheme, '/?#' ) );
+		if ( false !== strpos( $authority, '@' ) ) {
+			return $args;
+		}
+
+		$scheme = strtolower( (string) ( $parts['scheme'] ?? '' ) );
+		$host   = strtolower( (string) ( $parts['host'] ?? '' ) );
+		$port   = isset( $parts['port'] ) ? (int) $parts['port'] : 443;
+		$path   = (string) ( $parts['path'] ?? '' );
+
+		if ( 'https' !== $scheme || 443 !== $port ) {
+			return $args;
+		}
+		if ( 1 === preg_match( '#(^|/)\.\.(?:/|$)#', $path ) || 1 === preg_match( '#(^|/)\.\.(?:/|$)#', rawurldecode( $path ) ) ) {
+			return $args;
+		}
+
 		$match = ( 'api.github.com' === $host && 0 === stripos( $path, '/repos/' . self::REPO . '/' ) )
 			|| ( 'github.com' === $host && 0 === stripos( $path, '/' . self::REPO . '/' ) );
 

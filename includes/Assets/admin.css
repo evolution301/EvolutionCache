@@ -310,6 +310,49 @@
 	outline-offset: 2px;
 }
 
+/* ---------- Non-intrusive Cron Health Notice ---------- */
+
+.ec-cron-notice {
+	margin-block: 14px 0;
+	padding-block: 12px;
+	padding-inline: 16px;
+	border-radius: var(--ec-radius-sm);
+	border: 1px solid var(--ec-info-border);
+	border-inline-start: 4px solid var(--ec-accent);
+	background: var(--ec-info-bg);
+	color: var(--ec-info-ink);
+	font-size: 13px;
+	line-height: 1.5;
+}
+
+.ec-cron-notice-title {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-weight: 600;
+}
+
+.ec-cron-notice-title svg {
+	flex: none;
+}
+
+.ec-cron-notice-desc {
+	margin: 4px 0 0;
+	color: var(--ec-ink);
+	font-size: 12.5px;
+}
+
+.ec-cron-notice-details {
+	margin-block-start: 8px;
+}
+
+.ec-cron-notice-details summary {
+	cursor: pointer;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--ec-info-ink);
+}
+
 /* ---------- 4-Column Bento Telemetry Strip ---------- */
 
 .ec-bento {

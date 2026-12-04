@@ -84,6 +84,9 @@ final class Options {
 	 */
 	const RULE_LINE_KEYS = array(
 		'exclude_urls',
+		'query_whitelist',
+		'query_ignore',
+		'cookie_exclude',
 		'custom_path_aliases',
 		'css_exclude',
 		'js_delay_exclude',
@@ -205,7 +208,7 @@ final class Options {
 					: (string) $default;
 			} else {
 				$out[ $key ] = array_key_exists( $key, $in )
-					? sanitize_textarea_field( (string) $in[ $key ] )
+					? str_replace( array( "\r\n", "\r" ), "\n", sanitize_textarea_field( (string) $in[ $key ] ) )
 					: (string) $default;
 			}
 		}
@@ -265,6 +268,7 @@ final class Options {
 	 */
 	public static function sanitizeCss( string $css ): string {
 		$css = str_replace( "\x00", '', $css );
+		$css = str_replace( array( "\r\n", "\r" ), "\n", $css );
 		// Neutralize any </style closing tag sequence (with optional whitespace).
 		$css = (string) preg_replace( '#<\s*/\s*style#i', '<\\/style', $css );
 		// Cap manually entered critical CSS at 64 KB to keep <head> sane.

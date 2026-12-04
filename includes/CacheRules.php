@@ -44,8 +44,29 @@ final class CacheRules {
 			return false;
 		}
 
-		if ( KeyNormalizer::isHardExcludedPath( $parsed['path'], $parsed['query'] ) ) {
+		$homeBase = class_exists( Dropin::class )
+			? Dropin::homeBase()
+			: KeyNormalizer::normalizeHomeBase( (string) wp_parse_url( home_url(), PHP_URL_PATH ) );
+
+		if ( KeyNormalizer::isHardExcludedPath( $parsed['path'], $parsed['query'], $homeBase ) ) {
 			return false;
+		}
+
+		// Guard Elementor editor/AJAX action parameters independently across superglobals
+		// even when cookies and DOING_AJAX are absent.
+		foreach ( array( $_GET, $_POST, $_REQUEST ) as $bag ) {
+			if ( ! is_array( $bag ) ) {
+				continue;
+			}
+			if ( isset( $bag['elementor_ajax'] ) ) {
+				return false;
+			}
+			if ( isset( $bag['action'] ) && is_string( $bag['action'] ) ) {
+				$act = strtolower( trim( $bag['action'] ) );
+				if ( 'elementor' === $act || 'elementor_ajax' === $act ) {
+					return false;
+				}
+			}
 		}
 
 		// Do not transform HTML for logged-in editors or page-builder / TranslatePress preview sessions.
@@ -58,7 +79,7 @@ final class CacheRules {
 		}
 
 		$excludes = Options::parseLines( (string) ( $sett['exclude_urls'] ?? '' ) );
-		if ( KeyNormalizer::isPathExcluded( $parsed['path'], $excludes ) ) {
+		if ( KeyNormalizer::isPathExcluded( $parsed['path'], $excludes, $homeBase ) ) {
 			return false;
 		}
 

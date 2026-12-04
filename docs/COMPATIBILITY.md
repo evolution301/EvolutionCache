@@ -6,19 +6,20 @@ English | [中文](#中文)
 
 ## English
 
-EvolutionCache v2.0 is **theme-agnostic by design**. It hooks `plugins_loaded` at priority
+EvolutionCache v2.1 is **theme-agnostic by design**. It hooks `plugins_loaded` at priority
 `-999999` (outermost PHP output buffer so translation & path-rewriting plugins finish first),
 never modifies theme files, and runs every module fail-open.
 
 ### Verified stacks / 生产与实验室实测环境
 
-| Stack | v2.0 Integration | Status |
+| Stack | v2.1 Integration | Status |
 |---|---|---|
-| GeneratePress + AI-built multi-section landing pages (large inline `<style>` in `<head>`/`<body>`) | In-place `<style>` minify/dedupe (zero cascade inversion), ≤20KB Critical CSS, below-fold `<section>` `content-visibility: auto` | ✅ Verified |
-| TranslatePress (6 languages incl. RTL `/ar/`) | Explicit prefix anti-fragmentation, hyphenated cookie support, RTL cascade guard, mismatched-script font preload stripping, `hreflang` sitemap warming | ✅ Verified |
-| Hostinger / LiteSpeed / OpenLiteSpeed | Automatic `X-LiteSpeed-Cache-Control` / `X-LiteSpeed-Tag` / `X-LiteSpeed-Vary` / `X-LiteSpeed-Purge` (plus `.ls-purge-pending` for CLI/Cron) — zero outbound requests | ✅ Verified |
+| Elementor / Elementor Pro / Hello Elementor | Editor & global kit invalidation (`elementor/editor/after_save`, `clear_cache`, `elementor_library`), `post-*.css` FOUC guard, all-breakpoint `elementor-hidden-*` LCP skip, sticky/motion/popup `content-visibility` guard, `frontend/element_handler_ready` first-click replay, Hello nav auto-`defer` | ✅ Verified |
+| Gutenberg / FSE / GeneratePress / Astra / Kadence | In-place `<style>` minify/dedupe (zero cascade inversion), ≤20KB Critical CSS (`@import` fail-open), `wp-block-cover`/`media-text` `<picture>` guard, WP Interactivity API hydration replay, lightweight nav auto-`defer` | ✅ Verified |
+| TranslatePress / WPML / Polylang (incl. RTL & subdirectory installs) | Directory prefix auto-discovery, `Dropin::canonicalHomeUrl()` & `home_base` subdirectory isolation, TRP v3 clickable switcher instant-click auto-`defer`, RTL cascade guard, mismatched-script font preload stripping, `hreflang` + DB warmer discovery | ✅ Verified |
+| Hostinger / LiteSpeed / OpenLiteSpeed | Automatic `X-LiteSpeed-Cache-Control` / `X-LiteSpeed-Tag` / `X-LiteSpeed-Purge` (plus `.ls-purge-pending` for CLI/Cron) — zero outbound requests | ✅ Verified |
 | Cloudflare Edge Cache & Early Hints | Remaining `s-maxage` + `Age` + `stale-while-revalidate=86400`, HTTP `Link:` headers for 103 Early Hints, strict `CDN-Cache-Control: no-store` on STALE, `private` on cookie-keyed language views | ✅ Verified |
-| WooCommerce | Empty cart (`woocommerce_items_in_cart=0`) & bare session stay cached; targeted product/stock purge (orders no longer nuke entire site); `Set-Cookie: woocommerce_cart_hash` never cached | ✅ Verified |
+| WooCommerce | Empty cart (`woocommerce_items_in_cart=0`) & bare session stay cached; targeted product/stock purge (orders no longer nuke entire site); `woocommerce-product-gallery__image` `<picture>` guard; `Set-Cookie: woocommerce_cart_hash` never cached | ✅ Verified |
 | WP Hide / Custom `WP_CONTENT_DIR` | Dynamic URI mapping + `custom_path_aliases` (e.g. `/assets/ => /wp-content/`) + `evolutioncache_url_to_path` filter | ✅ Verified |
 | Rank Math / Yoast / CF7 / Turnstile / Meta Pixel / GA4 / Clarity | Full 2026 ad param stripping (`srsltid`, `gad_source`, `gbraid`, `ttclid`, `fbclid`, etc.), interaction-driven JS delay with form `focusin` + 300px viewport early wake-up | ✅ Verified |
 
@@ -34,17 +35,18 @@ never modifies theme files, and runs every module fail-open.
 
 ## 中文
 
-EvolutionCache v2.0 采用**与主题无关的 fail-open 设计**：在 `plugins_loaded` 优先级 `-999999` 挂载最外层缓冲（确保位于 TranslatePress 译文与 WP Hide 路径改写之后），绝不改写主题文件。
+EvolutionCache v2.1 采用**与主题无关的 fail-open 通用设计**：在 `plugins_loaded` 优先级 `-999999` 挂载最外层缓冲（确保位于多语种译文与路径改写插件之后），绝不改写主题文件。
 
 ### 生产与实验室验证矩阵
 
-| 技术栈 | v2.0 深度适配机制 | 状态 |
+| 技术栈 | v2.1 深度适配机制 | 状态 |
 |---|---|---|
-| GeneratePress + AI 建站多 `<section>` 落地页（大段内联 `<style>`） | `<body>` 内联样式原位压缩去重（绝不反转层叠）、≤20KB 关键 CSS、首屏外 `<section>` `content-visibility: auto` | ✅ 已验证 |
-| TranslatePress 多语种（6 语种含阿拉伯语 RTL `/ar/`） | URL 语种前缀防 N×N 碎片、连字符 locale 兼容、RTL 层叠护栏、自动剥离 `/ar/` 上的 `latin` 字体 preload、`hreflang` 全语种预热 | ✅ 已验证 |
+| Elementor / Elementor Pro / Hello Elementor | 保存与全局套件联动失效（`elementor/editor/after_save`、`clear_cache`、`elementor_library`）、`post-*.css` 防 FOUC、全断点 `elementor-hidden-*` 跳过 LCP、粘性/动效/弹窗 `content-visibility` 保护、`frontend/element_handler_ready` 首次点击重放、Hello 导航自动 `defer` | ✅ 已验证 |
+| Gutenberg / FSE / GeneratePress / Astra / Kadence | `<body>` 内联样式原位压缩去重（绝不反转层叠）、≤20KB 关键 CSS（`@import` fail-open）、`wp-block-cover`/`media-text` `<picture>` 保护、WP Interactivity API 水合重放、轻量导航自动 `defer` | ✅ 已验证 |
+| TranslatePress / WPML / Polylang（含 RTL 与子目录安装） | 多语种目录前缀自动发现、`Dropin::canonicalHomeUrl()` 与 `home_base` 子目录隔离、TRP v3 可点击切换器首点直出 `defer`、RTL 层叠护栏、剥离跨语种字体 preload、`hreflang` + DB 兜底预热 | ✅ 已验证 |
 | Hostinger / LiteSpeed / OpenLiteSpeed | 自动发 `X-LiteSpeed-Tag`/`X-LiteSpeed-Purge` 响应头实现零外联服务器级缓存同步，CLI/Cron 经 `.ls-purge-pending` 补发 | ✅ 已验证 |
 | Cloudflare 边缘缓存与 103 Early Hints | 输出剩余 `s-maxage` + `Age` + `stale-while-revalidate=86400`、`Link:` 预加载头；STALE 严格 `CDN-Cache-Control: no-store`、语言 Cookie 视图降级 `private` | ✅ 已验证 |
-| WooCommerce | 空购物车（`woocommerce_items_in_cart=0`）与裸会话保持缓存；精准商品/库存失效（下单不再清全站）；禁缓 `Set-Cookie: woocommerce_cart_hash` | ✅ 已验证 |
+| WooCommerce | 空购物车（`woocommerce_items_in_cart=0`）与裸会话保持缓存；精准商品/库存失效（下单不再清全站）；`woocommerce-product-gallery__image` `<picture>` 保护；禁缓 `Set-Cookie: woocommerce_cart_hash` | ✅ 已验证 |
 | WP Hide / 自定义 `WP_CONTENT_DIR` | 动态 URI 映射 + `custom_path_aliases`（如 `/assets/ => /wp-content/`）+ `evolutioncache_url_to_path` filter | ✅ 已验证 |
 | Rank Math / Yoast / CF7 / Turnstile / Meta Pixel / GA4 | 2026 全量 38 项营销参数归一化、表单 `focusin` + 300px 视口提前唤醒验证码、排除脚本自动降级 `defer` 并配对保留 `*-js-extra` | ✅ 已验证 |
 

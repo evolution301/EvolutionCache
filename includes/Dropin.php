@@ -144,7 +144,7 @@ final class Dropin {
 			$raw = @file_get_contents( $cfgFile );
 			if ( is_string( $raw ) && '' !== $raw ) {
 				$decoded = json_decode( $raw, true );
-				if ( is_array( $decoded ) && isset( $decoded['v'] ) && (int) $decoded['v'] >= self::CONFIG_VERSION ) {
+				if ( is_array( $decoded ) && isset( $decoded['v'] ) && (int) $decoded['v'] >= self::CONFIG_VERSION && array_key_exists( 'home_base', $decoded ) ) {
 					$cfgValid = true;
 				}
 			}
@@ -182,16 +182,18 @@ final class Dropin {
 		try {
 			$cfgFile = self::configPath();
 			$cfg     = null;
+			$decoded = null;
 			if ( is_readable( $cfgFile ) ) {
 				$raw     = @file_get_contents( $cfgFile );
 				$decoded = ( is_string( $raw ) && '' !== $raw ) ? json_decode( $raw, true ) : null;
-				if ( is_array( $decoded ) && isset( $decoded['v'] ) && (int) $decoded['v'] >= self::CONFIG_VERSION ) {
+				if ( is_array( $decoded ) && isset( $decoded['v'] ) && (int) $decoded['v'] >= self::CONFIG_VERSION && array_key_exists( 'home_base', $decoded ) ) {
 					$cfg = $decoded;
 				}
 			}
 
 			if ( null === $cfg ) {
-				$cfg = self::buildConfigArray( 0 );
+				$prevGen = ( is_array( $decoded ) && isset( $decoded['gen'] ) ) ? (int) $decoded['gen'] : 0;
+				$cfg     = self::buildConfigArray( $prevGen );
 			}
 			$cfg['gen'] = ( isset( $cfg['gen'] ) ? (int) $cfg['gen'] : 0 ) + 1;
 			self::$gen  = (int) $cfg['gen'];
@@ -246,14 +248,16 @@ final class Dropin {
 	}
 
 	/**
-	 * Auto-discover TranslatePress / multilingual URL slug prefixes (e.g. es, fr, de, ru, ar).
-	 * Zero hard dependency — reads WP option if present.
+	 * Auto-discover TranslatePress / WPML / Polylang directory URL slug prefixes
+	 * (e.g. es, fr, de, ru, ar). Zero hard dependency — reads WP options if present.
 	 *
 	 * @return string[]
 	 */
 	public static function detectLangPrefixes(): array {
 		$prefixes = array();
-		$trp      = get_option( 'trp_settings', array() );
+
+		// 1. TranslatePress (directory slugs).
+		$trp = get_option( 'trp_settings', array() );
 		if ( is_array( $trp ) && ! empty( $trp['url-slugs'] ) && is_array( $trp['url-slugs'] ) ) {
 			$defaultLang = isset( $trp['default-language'] ) ? (string) $trp['default-language'] : '';
 			$subForDef   = isset( $trp['add-subdirectory-to-default-language'] ) && 'yes' === $trp['add-subdirectory-to-default-language'];
@@ -267,7 +271,129 @@ final class Dropin {
 				}
 			}
 		}
+
+		// 2. WPML (only when URL format is directory: language_negotiation_type === 1).
+		$wpml = get_option( 'icl_sitepress_settings', array() );
+		if ( is_array( $wpml ) && 1 === (int) ( $wpml['language_negotiation_type'] ?? 0 ) ) {
+			$defaultLang = isset( $wpml['default_language'] ) ? trim( strtolower( (string) $wpml['default_language'] ), '/' ) : '';
+			$dirForDef   = isset( $wpml['urls'] ) && is_array( $wpml['urls'] ) && ! empty( $wpml['urls']['directory_for_default_language'] );
+			$wpmlCodes   = array();
+
+			if ( function_exists( 'apply_filters' ) ) {
+				$filtered = apply_filters( 'wpml_active_languages', null, array( 'skip_missing' => 0 ) );
+				if ( is_array( $filtered ) && ! empty( $filtered ) ) {
+					foreach ( $filtered as $k => $item ) {
+						if ( is_array( $item ) && ! empty( $item['language_code'] ) ) {
+							$wpmlCodes[] = (string) $item['language_code'];
+						} elseif ( is_array( $item ) && ! empty( $item['code'] ) ) {
+							$wpmlCodes[] = (string) $item['code'];
+						} elseif ( is_string( $k ) && '' !== $k ) {
+							$wpmlCodes[] = $k;
+						}
+					}
+				}
+			}
+			if ( empty( $wpmlCodes ) && ! empty( $wpml['active_languages'] ) && is_array( $wpml['active_languages'] ) ) {
+				foreach ( $wpml['active_languages'] as $k => $v ) {
+					if ( is_string( $v ) && '' !== $v ) {
+						$wpmlCodes[] = $v;
+					} elseif ( is_array( $v ) && ! empty( $v['code'] ) ) {
+						$wpmlCodes[] = (string) $v['code'];
+					} elseif ( is_string( $k ) && '' !== $k ) {
+						$wpmlCodes[] = $k;
+					}
+				}
+			}
+
+			foreach ( $wpmlCodes as $code ) {
+				$slug = trim( strtolower( (string) $code ), '/' );
+				if ( ! $dirForDef && '' !== $defaultLang && $slug === $defaultLang ) {
+					continue;
+				}
+				if ( '' !== $slug && 1 === preg_match( '/^[a-z0-9_-]{2,12}$/', $slug ) ) {
+					$prefixes[] = $slug;
+				}
+			}
+		}
+
+		// 3. Polylang (only when URL mode is directory: force_lang === 1).
+		$pll = get_option( 'polylang', array() );
+		if ( ( is_array( $pll ) || $pll instanceof \ArrayAccess ) && 1 === (int) ( $pll['force_lang'] ?? 0 ) ) {
+			$defaultLang = isset( $pll['default_lang'] ) ? trim( strtolower( (string) $pll['default_lang'] ), '/' ) : '';
+			$hideDefault = ! empty( $pll['hide_default'] );
+			$pllSlugs    = array();
+
+			if ( function_exists( 'pll_languages_list' ) ) {
+				$res = pll_languages_list( array( 'fields' => 'slug', 'hide_empty' => 0 ) );
+				if ( is_array( $res ) && ! empty( $res ) ) {
+					$pllSlugs = $res;
+				}
+			}
+			if ( empty( $pllSlugs ) && function_exists( 'taxonomy_exists' ) && taxonomy_exists( 'language' ) && function_exists( 'get_terms' ) ) {
+				$terms = get_terms( array( 'taxonomy' => 'language', 'hide_empty' => false, 'fields' => 'slugs' ) );
+				if ( is_array( $terms ) && ! empty( $terms ) ) {
+					$pllSlugs = $terms;
+				}
+			}
+			if ( empty( $pllSlugs ) && isset( $pll['languages'] ) && is_array( $pll['languages'] ) ) {
+				$pllSlugs = $pll['languages'];
+			}
+
+			foreach ( $pllSlugs as $rawSlug ) {
+				if ( is_object( $rawSlug ) && isset( $rawSlug->slug ) ) {
+					$rawSlug = $rawSlug->slug;
+				} elseif ( is_array( $rawSlug ) && isset( $rawSlug['slug'] ) ) {
+					$rawSlug = $rawSlug['slug'];
+				}
+				if ( ! is_string( $rawSlug ) ) {
+					continue;
+				}
+				$slug = trim( strtolower( $rawSlug ), '/' );
+				if ( $hideDefault && '' !== $defaultLang && $slug === $defaultLang ) {
+					continue;
+				}
+				if ( '' !== $slug && 1 === preg_match( '/^[a-z0-9_-]{2,12}$/', $slug ) ) {
+					$prefixes[] = $slug;
+				}
+			}
+		}
+
 		return array_values( array_unique( $prefixes ) );
+	}
+
+	/**
+	 * Normalized WordPress base path for subdirectory installs ('' for root,
+	 * '/subblog' for subdirectory). Prefers raw 'home' option so multilingual
+	 * home_url filters cannot inject a language slug into the base path.
+	 */
+	public static function homeBase(): string {
+		$rawOpt  = function_exists( 'get_option' ) ? get_option( 'home', '' ) : '';
+		$rawHome = ( is_string( $rawOpt ) && '' !== trim( $rawOpt ) ) ? $rawOpt : home_url( '/' );
+		$path    = (string) wp_parse_url( $rawHome, PHP_URL_PATH );
+		return KeyNormalizer::normalizeHomeBase( $path );
+	}
+
+	/**
+	 * Canonical absolute site URL derived from the raw 'home' option (immune to
+	 * multilingual home_url() filters such as TranslatePress/WPML/Polylang) and
+	 * safe against subdirectory double-prefixing.
+	 */
+	public static function canonicalHomeUrl( string $relPath = '/' ): string {
+		$rawOpt  = function_exists( 'get_option' ) ? get_option( 'home', '' ) : '';
+		$rawHome = ( is_string( $rawOpt ) && '' !== trim( $rawOpt ) ) ? trim( $rawOpt ) : home_url( '/' );
+		$base    = rtrim( $rawHome, '/' );
+		if ( '' === $relPath || '/' === $relPath ) {
+			return $base . '/';
+		}
+		$qpos     = strpos( $relPath, '?' );
+		$pathPart = ( false === $qpos ) ? $relPath : substr( $relPath, 0, $qpos );
+		$qPart    = ( false === $qpos ) ? '' : substr( $relPath, $qpos );
+		$homeBase = self::homeBase();
+		$normRel  = KeyNormalizer::stripHomeBase( '/' . ltrim( $pathPart, '/' ), $homeBase );
+		if ( '/' === $normRel ) {
+			return $base . '/' . $qPart;
+		}
+		return $base . $normRel . $qPart;
 	}
 
 	/**
@@ -295,7 +421,7 @@ final class Dropin {
 			$excludes[] = $line;
 		}
 
-		$homeHost = KeyNormalizer::normalizeHost( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+		$homeHost = KeyNormalizer::normalizeHost( (string) wp_parse_url( self::canonicalHomeUrl( '/' ), PHP_URL_HOST ) );
 		$apiKey   = Options::ensureApiKey();
 		$rvSecret = hash_hmac( 'sha256', 'ec-revalidate-v3', $apiKey );
 
@@ -311,6 +437,7 @@ final class Dropin {
 			'ls'            => (int) $s['litespeed_bridge'],
 			'gen'           => $gen,
 			'home_host'     => (string) ( $homeHost ?? '' ),
+			'home_base'     => self::homeBase(),
 			'rv_secret'     => $rvSecret,
 			'wl'            => Options::parseLines( (string) $s['query_whitelist'] ),
 			'ign'           => Options::parseLines( (string) $s['query_ignore'] ),

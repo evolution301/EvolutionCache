@@ -43,6 +43,7 @@ final class CacheKey {
 			'wl'            => Options::parseLines( (string) ( $sett['query_whitelist'] ?? '' ) ),
 			'ign'           => Options::parseLines( (string) ( $sett['query_ignore'] ?? Options::defaultIgnoredParams() ) ),
 			'lang_prefixes' => Dropin::detectLangPrefixes(),
+			'home_base'     => Dropin::homeBase(),
 		);
 		$fallbackHost = (string) wp_parse_url( home_url(), PHP_URL_HOST );
 

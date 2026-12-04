@@ -76,6 +76,7 @@ final class Css {
 		$rucssCore     = isset( $sett['css_rucss_core'] ) ? ! empty( $sett['css_rucss_core'] ) : true;
 		$fontDisplayOn = isset( $sett['css_font_display'] ) ? ! empty( $sett['css_font_display'] ) : true;
 		$noTransBoot   = isset( $sett['no_trans_boot'] ) ? ! empty( $sett['no_trans_boot'] ) : false;
+		$imgAvifWebp   = isset( $sett['img_avif_webp'] ) ? ! empty( $sett['img_avif_webp'] ) : true;
 		$excludes      = Options::parseLines( (string) ( $sett['css_exclude'] ?? '' ) );
 
 		// 1. Resolve pre-supplied Critical CSS (Mode B per-URL pushed CSS > manual admin setting).
@@ -92,7 +93,11 @@ final class Css {
 
 		$hasExternalCritical = ( '' !== trim( $presetCritical ) );
 		if ( $hasExternalCritical ) {
-			$head->appendCriticalCss( $cssMinify ? CssMinifier::minify( $presetCritical ) : $presetCritical );
+			$presetOut = $cssMinify ? CssMinifier::minify( $presetCritical ) : $presetCritical;
+			if ( $imgAvifWebp ) {
+				$presetOut = self::expandDirectImgSelectors( $presetOut );
+			}
+			$head->appendCriticalCss( $presetOut );
 		}
 
 		$budgetLeft    = CssSplitter::DEFAULT_BUDGET - strlen( $presetCritical );
@@ -114,6 +119,7 @@ final class Css {
 					$autoCritical,
 					$rucssCore,
 					$fontDisplayOn,
+					$imgAvifWebp,
 					$excludes,
 					$hasExternalCritical,
 					&$budgetLeft,
@@ -129,6 +135,7 @@ final class Css {
 						$autoCritical,
 						$rucssCore,
 						$fontDisplayOn,
+						$imgAvifWebp,
 						$excludes,
 						$hasExternalCritical,
 						$budgetLeft,
@@ -144,7 +151,7 @@ final class Css {
 
 		// 3. IN-PLACE governance of AI-built inline <style> blocks across <head> AND <body>.
 		//    RED-TEAM P0 #4: NEVER hoist <body> <style> into <head> (preserves cascade & RTL overrides!).
-		if ( $inlineOpt || $fontDisplayOn || ! empty( $ctx->fontFallbackMap ) ) {
+		if ( $inlineOpt || $fontDisplayOn || ! empty( $ctx->fontFallbackMap ) || $imgAvifWebp ) {
 			$html = SafeScanner::replaceTagBlocks(
 				$html,
 				'style',
@@ -154,6 +161,7 @@ final class Css {
 					$inlineOpt,
 					$rucssCore,
 					$fontDisplayOn,
+					$imgAvifWebp,
 					&$seenFontFaces,
 					&$seenKeyframes
 				) {
@@ -166,6 +174,7 @@ final class Css {
 						$inlineOpt,
 						$rucssCore,
 						$fontDisplayOn,
+						$imgAvifWebp,
 						$seenFontFaces,
 						$seenKeyframes
 					);
@@ -216,6 +225,7 @@ final class Css {
 		bool $autoCritical,
 		bool $rucssCore,
 		bool $fontDisplayOn,
+		bool $imgAvifWebp,
 		array $excludes,
 		bool $hasExternalCritical,
 		int &$budgetLeft,
@@ -285,7 +295,7 @@ final class Css {
 		$processedCss = null;
 		$newHref      = $href;
 
-		if ( null !== $rawCss && ( $cssMinify || $fontDisplayOn || ( $rucssCore && $isCoreBloat ) || ( $cssDefer && $autoCritical ) ) ) {
+		if ( null !== $rawCss && ( $cssMinify || $fontDisplayOn || ( $rucssCore && $isCoreBloat ) || ( $cssDefer && $autoCritical ) || $imgAvifWebp ) ) {
 			$work = CssMinifier::rewriteUrls( $rawCss, $urlPath );
 			if ( $fontDisplayOn ) {
 				$work = CssMinifier::injectFontDisplay( $work, 'swap', $ctx->heroOptionalFamilies );
@@ -306,12 +316,21 @@ final class Css {
 		}
 
 		// Lazily materialize full content-addressed CSS asset ONLY when an external <link> needs it.
-		$materializeFull = static function () use ( &$newHref, $href, $mtime, $processedCss, $cssMinify, $fontDisplayOn, $rucssCore, $isCoreBloat, $ctx ): string {
-			if ( null !== $processedCss && '' !== $processedCss
-				&& ( $cssMinify || $fontDisplayOn || ( $rucssCore && $isCoreBloat ) || ! empty( $ctx->fontFallbackMap ) )
+		$materializeFull = static function () use ( &$newHref, $href, $mtime, $processedCss, $cssMinify, $fontDisplayOn, $rucssCore, $isCoreBloat, $imgAvifWebp, $ctx ): string {
+			$matCss = $processedCss;
+			$didImg = false;
+			if ( $imgAvifWebp && null !== $matCss && '' !== $matCss ) {
+				$expanded = self::expandDirectImgSelectors( $matCss );
+				if ( $expanded !== $matCss ) {
+					$matCss = $expanded;
+					$didImg = true;
+				}
+			}
+			if ( null !== $matCss && '' !== $matCss
+				&& ( $cssMinify || $fontDisplayOn || ( $rucssCore && $isCoreBloat ) || ! empty( $ctx->fontFallbackMap ) || $didImg )
 			) {
-				$seed      = $href . '|full|' . $mtime . '|' . hash( 'sha256', $processedCss );
-				$cachedUrl = self::storeCssAsset( $seed, $processedCss );
+				$seed      = $href . '|full|' . $mtime . '|' . hash( 'sha256', $matCss );
+				$cachedUrl = self::storeCssAsset( $seed, $matCss );
 				if ( null !== $cachedUrl ) {
 					$newHref = $cachedUrl;
 				}
@@ -345,8 +364,11 @@ final class Css {
 				// and triggers a 200-400ms full-DOM Style & Layout recalc when flipping to media="all".
 				$isRtlSheet    = $ctx->isRtl && ( false !== strpos( $hrefLower, 'rtl' ) || false !== strpos( $id, 'rtl' ) );
 				$wholeInlineCap = $isRtlSheet ? 10240 : 6144;
-				if ( ! $isCoreBloat && strlen( $cssToSplit ) <= $wholeInlineCap ) {
+				if ( ! $isCoreBloat && strlen( $cssToSplit ) <= $wholeInlineCap && false === stripos( $cssToSplit, '@import' ) ) {
 					$wholeDedup = CssMinifier::dedupeRules( $cssToSplit, $seenFontFaces, $seenKeyframes );
+					if ( $imgAvifWebp ) {
+						$wholeDedup = self::expandDirectImgSelectors( $wholeDedup );
+					}
 					$wholeWrap  = $isCustomMedia ? ( '@media ' . $media . '{' . $wholeDedup . '}' ) : $wholeDedup;
 					if ( '' === trim( $wholeDedup ) ) {
 						return '';
@@ -364,6 +386,10 @@ final class Css {
 					$nonCritChunk = $split['non_critical'];
 
 					if ( '' !== trim( $critChunk ) ) {
+						if ( $imgAvifWebp ) {
+							$critChunk    = self::expandDirectImgSelectors( $critChunk );
+							$nonCritChunk = self::expandDirectImgSelectors( $nonCritChunk );
+						}
 						// If the leftover non-critical tail is tiny (<=3KB) and fits budget, fold it in-place
 						// rather than creating a tiny external media="print" link that causes a late layout reflow.
 						if ( ! $isCoreBloat && '' !== trim( $nonCritChunk ) && strlen( $nonCritChunk ) <= 3072 ) {
@@ -396,10 +422,11 @@ final class Css {
 						}
 					} elseif ( '' === trim( $nonCritChunk ) ) {
 						return ''; // 100% pruned empty core bloat stylesheet.
-					} else {
-						// Zero critical rules matched ATF (e.g. footer/below-fold-only plugin CSS) -> safe to defer!
+					} elseif ( $isCoreBloat || ! self::isCriticalLayoutStylesheet( $hrefLower, $id ) ) {
+						// Zero critical rules matched ATF (e.g. core bloat, icon fonts, carousel/popup/footer plugin CSS) -> safe to defer!
 						return self::buildLowPriorityDeferredLink( $parsed, $materializeFull(), $targetMedia );
 					}
+					// Fail open: keep Elementor post-*.css / theme / layout stylesheets synchronous when critChunk === '' to prevent FOUC.
 				}
 			}
 		}
@@ -461,6 +488,7 @@ final class Css {
 		bool $inlineOpt,
 		bool $rucssCore,
 		bool $fontDisplayOn,
+		bool $imgAvifWebp,
 		array &$seenFontFaces,
 		array &$seenKeyframes
 	): string {
@@ -502,6 +530,9 @@ final class Css {
 		if ( $rucssCore && ( 'global-styles-inline-css' === $id || 'classic-theme-styles-inline-css' === $id || 'wp-block-library-inline-css' === $id ) ) {
 			$work = CssSplitter::pruneCoreCss( $work, $ctx );
 		}
+		if ( $imgAvifWebp ) {
+			$work = self::expandDirectImgSelectors( $work );
+		}
 
 		$work = trim( $work );
 		if ( '' === $work ) {
@@ -509,6 +540,249 @@ final class Css {
 		}
 
 		return $openTag . $work . '</style>';
+	}
+
+	private static function isCriticalLayoutStylesheet( string $hrefLower, string $id ): bool {
+		$haystack = $hrefLower . ' ' . $id;
+		if ( 1 === preg_match( '/(?:dashicons|font-?awesome|elementor-icons|eicons|icomoon|material-icons|bootstrap-icons|remixicon|lucide|swiper|slick|owl-carousel|splide|lightbox|photoswipe|fancybox|cookie|consent|gdpr|admin-bar|woocommerce-smallscreen|wc-blocks)/i', $haystack )
+			|| 1 === preg_match( '/(?:^|[^a-z])(?:icons?|footer|popup)(?:$|[^a-z])/i', $haystack )
+		) {
+			return false;
+		}
+		if ( false !== strpos( $hrefLower, '/themes/' ) ) {
+			return true;
+		}
+		if ( 1 === preg_match( '#(?:/elementor/css/post-|elementor-post-|elementor-global-|/elementor(?:-pro)?/assets/css/frontend|elementor-frontend|elementor-pro|fl-builder-layout|et-builder|bricks-frontend|generate-style|astra-theme|kadence-|hello-elementor)#i', $haystack ) ) {
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Safely duplicate `> img` selectors to `> img, > picture > img` so layout-transparent
+	 * `<picture style="display:contents">` wrappers preserve direct-child CSS styling.
+	 */
+	private static function expandDirectImgSelectors( string $css ): string {
+		if ( 0 === preg_match( '/>\s*img\b/i', $css ) ) {
+			return $css;
+		}
+
+		$statements = CssMinifier::splitTopLevel( $css );
+		$out        = '';
+
+		foreach ( $statements as $stmt ) {
+			$trimmed = CssSplitter::ltrimComments( $stmt );
+			if ( '' === $trimmed ) {
+				$out .= $stmt;
+				continue;
+			}
+			$leadOffset = strlen( $stmt ) - strlen( $trimmed );
+
+			if ( '@' === $trimmed[0] ) {
+				if ( 1 === preg_match( '/^@(?:media|supports|layer|container|document)\b/i', $trimmed ) ) {
+					$brace = CssSplitter::findBraceOutsideComments( $stmt, $leadOffset );
+					$last  = strrpos( $stmt, '}' );
+					if ( null !== $brace && false !== $last && $last > $brace ) {
+						$inner = substr( $stmt, $brace + 1, $last - $brace - 1 );
+						$out  .= substr( $stmt, 0, $brace + 1 ) . self::expandDirectImgSelectors( $inner ) . substr( $stmt, $last );
+						continue;
+					}
+				}
+				$out .= $stmt;
+				continue;
+			}
+
+			$brace = CssSplitter::findBraceOutsideComments( $stmt, $leadOffset );
+			if ( null === $brace ) {
+				$out .= $stmt;
+				continue;
+			}
+
+			$prelude = substr( $stmt, 0, $brace );
+			if ( false === strpos( $prelude, '>' ) || false === stripos( $prelude, 'img' ) ) {
+				$out .= $stmt;
+				continue;
+			}
+
+			$body      = substr( $stmt, $brace );
+			$selectors = self::splitSelectorList( $prelude );
+			$rebuilt   = array();
+			$seenNorm  = array();
+			$changed   = false;
+
+			foreach ( $selectors as $existingSel ) {
+				$key = self::normalizeSelectorForDedupe( $existingSel );
+				if ( '' !== $key ) {
+					$seenNorm[ $key ] = true;
+				}
+			}
+
+			foreach ( $selectors as $rawSel ) {
+				$rebuilt[] = $rawSel;
+				$expanded  = self::expandSelectorDirectImg( $rawSel );
+				if ( null !== $expanded ) {
+					$expKey = self::normalizeSelectorForDedupe( $expanded );
+					if ( '' === $expKey || ! isset( $seenNorm[ $expKey ] ) ) {
+						$rebuilt[] = $expanded;
+						if ( '' !== $expKey ) {
+							$seenNorm[ $expKey ] = true;
+						}
+						$changed = true;
+					}
+				}
+			}
+
+			$out .= $changed ? ( implode( ',', $rebuilt ) . $body ) : $stmt;
+		}
+
+		return $out;
+	}
+
+	private static function normalizeSelectorForDedupe( string $sel ): string {
+		$s = preg_replace( '#/\\*.*?\\*/#s', '', $sel );
+		$s = is_string( $s ) ? trim( $s ) : '';
+		if ( '' === $s ) {
+			return '';
+		}
+		$s = preg_replace( '/\s*([>+~])\s*/', '$1', $s );
+		$s = is_string( $s ) ? preg_replace( '/\s+/', ' ', $s ) : '';
+		return is_string( $s ) ? strtolower( $s ) : '';
+	}
+
+	private static function expandSelectorDirectImg( string $rawSel ): ?string {
+		$sel = CssSplitter::ltrimComments( $rawSel );
+		if ( '' === $sel || false === strpos( $sel, '>' ) || false === stripos( $sel, 'img' ) ) {
+			return null;
+		}
+		$noComments = preg_replace( '#/\\*.*?\\*/#s', '', $sel );
+		if ( is_string( $noComments ) && 1 === preg_match( '/\bpicture\s*>\s*img\b/i', $noComments ) ) {
+			return null;
+		}
+
+		$len          = strlen( $sel );
+		$depth        = 0;
+		$quote        = '';
+		$matchPos     = -1;
+		$matchEnd     = -1;
+		$hadSpace     = false;
+
+		for ( $i = 0; $i < $len; $i++ ) {
+			$c = $sel[ $i ];
+			if ( '\\' === $c && $i + 1 < $len ) {
+				$i++;
+				continue;
+			}
+			if ( '' !== $quote ) {
+				if ( $c === $quote ) {
+					$quote = '';
+				}
+				continue;
+			}
+			if ( '/' === $c && $i + 1 < $len && '*' === $sel[ $i + 1 ] ) {
+				$end = strpos( $sel, '*/', $i + 2 );
+				if ( false === $end ) {
+					break;
+				}
+				$i = $end + 1;
+				continue;
+			}
+			if ( '"' === $c || "'" === $c ) {
+				$quote = $c;
+				continue;
+			}
+			if ( '(' === $c || '[' === $c ) {
+				$depth++;
+				continue;
+			}
+			if ( ( ')' === $c || ']' === $c ) && $depth > 0 ) {
+				$depth--;
+				continue;
+			}
+
+			if ( '>' === $c && 0 === $depth ) {
+				$j = $i + 1;
+				while ( $j < $len && ( ' ' === $sel[ $j ] || "\t" === $sel[ $j ] || "\n" === $sel[ $j ] || "\r" === $sel[ $j ] ) ) {
+					$j++;
+				}
+				if ( $j + 3 <= $len && 0 === substr_compare( $sel, 'img', $j, 3, true ) ) {
+					$afterIdx = $j + 3;
+					if ( $afterIdx === $len || false !== strpos( " \t\n\r.:#[,", $sel[ $afterIdx ] ) ) {
+						// Verify no structural pseudo-class or trailing sibling combinator follows this img compound.
+						$tail = substr( $sel, $afterIdx );
+						if ( 1 === preg_match( '/^[^\s>+~]*:(?:first|last|only|nth)-(?:child|of-type)\b/i', $tail ) ) {
+							continue;
+						}
+						if ( 1 === preg_match( '/^[^\s>+~]*\s*[+~]/', $tail ) ) {
+							continue;
+						}
+						$matchPos = $i;
+						$matchEnd = $j;
+						$hadSpace = ( $i > 0 && ( ' ' === $sel[ $i - 1 ] || "\t" === $sel[ $i - 1 ] ) ) || ( $j > $i + 1 );
+					}
+				}
+			}
+		}
+
+		if ( $matchPos < 0 ) {
+			return null;
+		}
+
+		$leadWs    = '';
+		$rawLen    = strlen( $rawSel );
+		$wsIdx     = 0;
+		while ( $wsIdx < $rawLen && ( ' ' === $rawSel[ $wsIdx ] || "\t" === $rawSel[ $wsIdx ] || "\n" === $rawSel[ $wsIdx ] || "\r" === $rawSel[ $wsIdx ] ) ) {
+			$leadWs .= $rawSel[ $wsIdx ];
+			$wsIdx++;
+		}
+		$insert = $hadSpace ? '> picture > ' : '>picture>';
+		return $leadWs . substr( $sel, 0, $matchPos ) . $insert . substr( $sel, $matchEnd );
+	}
+
+	/**
+	 * @return array<int,string>
+	 */
+	private static function splitSelectorList( string $prelude ): array {
+		$len   = strlen( $prelude );
+		$out   = array();
+		$depth = 0;
+		$quote = '';
+		$start = 0;
+
+		for ( $i = 0; $i < $len; $i++ ) {
+			$c = $prelude[ $i ];
+			if ( '\\' === $c && $i + 1 < $len ) {
+				$i++;
+				continue;
+			}
+			if ( '' !== $quote ) {
+				if ( $c === $quote ) {
+					$quote = '';
+				}
+				continue;
+			}
+			if ( '/' === $c && $i + 1 < $len && '*' === $prelude[ $i + 1 ] ) {
+				$end = strpos( $prelude, '*/', $i + 2 );
+				if ( false === $end ) {
+					break;
+				}
+				$i = $end + 1;
+				continue;
+			}
+			if ( '"' === $c || "'" === $c ) {
+				$quote = $c;
+				continue;
+			}
+			if ( '(' === $c || '[' === $c ) {
+				$depth++;
+			} elseif ( ( ')' === $c || ']' === $c ) && $depth > 0 ) {
+				$depth--;
+			} elseif ( ',' === $c && 0 === $depth ) {
+				$out[] = substr( $prelude, $start, $i - $start );
+				$start = $i + 1;
+			}
+		}
+		$out[] = substr( $prelude, $start );
+		return $out;
 	}
 
 	private static function isCoreBloatCss( string $hrefLower, string $id ): bool {

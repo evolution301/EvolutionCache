@@ -364,14 +364,16 @@ final class CacheStore {
 	}
 
 	/**
-	 * Hard flush of all cached pages, purge indices, and locks.
+	 * Hard flush of all cached pages and purge indices (preserves locks/ for active flock safety).
 	 * Optionally clears assets/ when $includeAssets is true.
+	 *
+	 * @param bool      $includeAssets Also delete generated assets/ and image queue metadata.
+	 * @param bool|null $rewarm        Whether to request autonomous background re-warming after flush.
 	 */
-	public static function flush( bool $includeAssets = false ): void {
+	public static function flush( bool $includeAssets = false, ?bool $rewarm = null ): void {
 		self::rrmdir( self::root() . 'd' );
 		self::rrmdir( self::root() . 'm' );
 		self::rrmdir( self::root() . 'index' );
-		self::rrmdir( self::root() . 'locks' );
 		if ( $includeAssets ) {
 			self::rrmdir( self::root() . 'assets' );
 			@unlink( self::root() . '.img-queue.json' );
@@ -390,6 +392,13 @@ final class CacheStore {
 		}
 		if ( function_exists( 'do_action' ) ) {
 			do_action( 'evolutioncache_after_flush', $includeAssets );
+		}
+
+		$shouldRewarm = ( null === $rewarm )
+			? ( ! defined( 'WP_UNINSTALL_PLUGIN' ) && ( 'cli' !== PHP_SAPI || defined( 'WP_CLI' ) ) )
+			: (bool) $rewarm;
+		if ( $shouldRewarm && ! defined( 'WP_UNINSTALL_PLUGIN' ) && class_exists( Warmer::class ) ) {
+			Warmer::requestWarm( 0, true );
 		}
 	}
 
@@ -435,12 +444,32 @@ final class CacheStore {
 			}
 		}
 
-		// Clean stale lock files older than 5 minutes.
+		// Clean stale lock files older than 5 minutes (skip any actively locked file).
 		$locksDir = self::root() . 'locks';
 		if ( is_dir( $locksDir ) ) {
 			foreach ( (array) glob( $locksDir . '/*.lock' ) as $lf ) {
 				if ( is_string( $lf ) && is_file( $lf ) && ( $now - (int) @filemtime( $lf ) ) > 300 ) {
-					@unlink( $lf );
+					$fh = @fopen( $lf, 'c+' );
+					if ( is_resource( $fh ) ) {
+						$locked = @flock( $fh, LOCK_EX | LOCK_NB );
+						if ( $locked ) {
+							clearstatcache( true, $lf );
+							$stale = is_file( $lf ) && ( $now - (int) @filemtime( $lf ) ) > 300;
+							if ( $stale && ! @unlink( $lf ) ) {
+								// Windows forbids unlinking an open file handle: release & close first, then unlink.
+								@flock( $fh, LOCK_UN );
+								@fclose( $fh );
+								$fh = null;
+								@unlink( $lf );
+							}
+						}
+						if ( is_resource( $fh ) ) {
+							if ( $locked ) {
+								@flock( $fh, LOCK_UN );
+							}
+							@fclose( $fh );
+						}
+					}
 				}
 			}
 		}
@@ -537,7 +566,8 @@ final class CacheStore {
 		}
 
 		$host     = isset( $parts['host'] ) ? strtolower( (string) $parts['host'] ) : '';
-		$homeHost = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+		$homeUrl  = class_exists( Dropin::class ) ? Dropin::canonicalHomeUrl( '/' ) : home_url();
+		$homeHost = strtolower( (string) wp_parse_url( $homeUrl, PHP_URL_HOST ) );
 		if ( '' !== $host && '' !== $homeHost && $host !== $homeHost ) {
 			return null; // External asset.
 		}
@@ -588,6 +618,10 @@ final class CacheStore {
 		if ( function_exists( 'plugins_url' ) && defined( 'WP_PLUGIN_DIR' ) ) {
 			$uriMap[ (string) wp_parse_url( plugins_url(), PHP_URL_PATH ) ] = WP_PLUGIN_DIR;
 		}
+		if ( function_exists( 'includes_url' ) ) {
+			$wpincDir = defined( 'WPINC' ) ? WPINC : 'wp-includes';
+			$uriMap[ (string) wp_parse_url( includes_url(), PHP_URL_PATH ) ] = rtrim( ABSPATH, '/\\' ) . '/' . $wpincDir;
+		}
 		$contentUrlPath = (string) wp_parse_url( content_url(), PHP_URL_PATH );
 		if ( '' !== $contentUrlPath ) {
 			$uriMap[ $contentUrlPath ] = WP_CONTENT_DIR;
@@ -615,16 +649,27 @@ final class CacheStore {
 			}
 		}
 
-		// 3. wp-includes and ABSPATH fallback.
-		$wpinc = defined( 'WPINC' ) ? WPINC : 'wp-includes';
-		if ( 0 === strpos( $path, '/wp-includes/' ) ) {
-			$hit = self::verifyContainedFile( rtrim( ABSPATH, '/\\' ) . '/' . $wpinc . substr( $path, 12 ) );
+		// 3. wp-includes and ABSPATH fallback (strip subdirectory home_base if present).
+		$homeBase = class_exists( Dropin::class )
+			? Dropin::homeBase()
+			: KeyNormalizer::normalizeHomeBase( (string) wp_parse_url( home_url(), PHP_URL_PATH ) );
+		$relPath  = KeyNormalizer::stripHomeBase( $path, $homeBase );
+		$wpinc    = defined( 'WPINC' ) ? WPINC : 'wp-includes';
+		if ( 0 === strpos( $relPath, '/wp-includes/' ) ) {
+			$hit = self::verifyContainedFile( rtrim( ABSPATH, '/\\' ) . '/' . $wpinc . substr( $relPath, 12 ) );
 			if ( null !== $hit ) {
 				return $hit;
 			}
 		}
 
-		return self::verifyContainedFile( rtrim( ABSPATH, '/\\' ) . $path );
+		$hit = self::verifyContainedFile( rtrim( ABSPATH, '/\\' ) . $relPath );
+		if ( null !== $hit ) {
+			return $hit;
+		}
+		if ( $relPath !== $path ) {
+			return self::verifyContainedFile( rtrim( ABSPATH, '/\\' ) . $path );
+		}
+		return null;
 	}
 
 	/**

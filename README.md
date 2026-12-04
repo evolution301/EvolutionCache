@@ -10,26 +10,26 @@
 <a id="english"></a>
 ## English
 
-EvolutionCache v2.0 stores fully rendered pages as pure-body static files (`.html`, `.html.gz` level 9, `.html.br` level 9) separated from ~200B `.meta.json` metadata, and serves them **before WordPress even boots** via a single-file self-contained `advanced-cache.php` drop-in. On cache misses, a deterministic HTML5-safe optimization pipeline optimizes CSS, JS, LCP/responsive images, fonts, below-the-fold sections, and accessibility **once** — targeting 98–100 PageSpeed Insights on both Mobile and Desktop without bloated DOM sharding or fake-LCP tricks.
+EvolutionCache v2.1 stores fully rendered pages as pure-body static files (`.html`, `.html.gz` level 9, `.html.br` level 9) separated from ~200B `.meta.json` metadata, and serves them **before WordPress even boots** via a single-file self-contained `advanced-cache.php` drop-in. On cache misses, a deterministic HTML5-safe optimization pipeline optimizes CSS, JS, LCP/responsive images, fonts, below-the-fold sections, and accessibility **once** — targeting 98–100 PageSpeed Insights on both Mobile and Desktop without bloated DOM sharding or fake-LCP tricks.
 
 - **No license keys. No telemetry. Zero Composer/third-party libraries. Zero outbound external requests.**
 - **Fail-open by design:** every module runs inside an independent `try/catch` boundary and falls back to original HTML — a rule can never white-screen your site.
-- **Zero-config optimal defaults:** tuned for modern AI-built WordPress sites (GeneratePress, multi-section landing pages, inline `<style>`, TranslatePress multilingual incl. RTL, WooCommerce, Meta/Google Ads traffic).
-- **AI-ready:** 7 REST API endpoints (`X-EvolutionCache-Key` or Application Password) + WP-CLI + [`AGENTS.md`](AGENTS.md) so Codex, ZCode, Claude Code, WorkBuddy, or Cursor can operate the plugin autonomously.
+- **Universal WordPress compatibility:** works out of the box across Elementor / Hello Elementor, Gutenberg / FSE, GeneratePress, Astra, Kadence, WooCommerce, TranslatePress / WPML / Polylang (incl. RTL & subdirectory installs), and AI-built landing pages.
+- **AI-ready:** 8 REST API endpoints (`X-EvolutionCache-Key` or Application Password) + WP-CLI + [`AGENTS.md`](AGENTS.md) so Codex, ZCode, Claude Code, WorkBuddy, or Cursor can operate the plugin autonomously.
 
-### Features (v2.0)
+### Features (v2.1)
 
 | Module | What it does |
 |---|---|
 | Page cache & delivery | Single-file self-contained drop-in, pure-body `.meta.json` + `.html` + Gzip/Brotli (level 9, zero double-IO), ETag/304, combined `Vary`, HTTP `Link:` (Cloudflare 103 Early Hints), **SWR (`stale-while-revalidate`)** with strict `no-store` stale headers & HMAC same-origin background refresh |
 | Hostinger / LiteSpeed & CDN | Automatic `X-LiteSpeed-Cache-Control` / `X-LiteSpeed-Tag` / `X-LiteSpeed-Purge` synergy (zero external requests), `s-maxage` + `Age` + `stale-while-revalidate`, `trp_language` cookie `private` protection against CDN cross-language poisoning |
-| Precision purge & warmer | Zero-SQL SHA-256 `PurgeIndex` purges only edited post + multilingual variants + home/archives + `/page/N/` (never nukes site on WooCommerce orders); cursor-resumable async warmer with CDATA + `hreflang` sitemap discovery (up to 100 child sitemaps), skips already-fresh pages, dual-UA support |
-| Hit rate & multilingual | 2026 full marketing/ad param normalization (`srsltid`, `gad_source`, `gbraid`, `wbraid`, `ttclid`, `fbclid`, `utm_*`, etc.), TranslatePress 6-language anti-fragmentation (incl. RTL `/ar/`), empty WooCommerce cart stays cached, `Set-Cookie: PHPSESSID` blocked from public cache |
-| Safe HTML & CSS engine | `WP_HTML_Tag_Processor` + O(N) fallback shields `<script>`/`<style>`/`<noscript>`; lexical CSS minifier preserves `calc(100% + 20px)`, `.nav :hover`, comments with apostrophes, `@font-face` semicolons, and relative `url()`; keeps `<body>` `<style>` in-place (zero cascade inversion); auto Critical CSS (≤20KB) + Mode B REST push + low-priority `media="print"` defer |
-| JS delay engine | In-place `type="text/ec-delay"` (zero `<template>`/`<div>` wrappers), 12s default timeout (or `0` = interaction-only), ordered execution, `DOMContentLoaded`/`load` + first-click replay, excluded scripts downgrade to `defer` with paired `*-js-extra` protection |
-| Images, LCP & Embeds | Smart LCP skips header logos/flags, fixes WP `loading="lazy"`, injects Slot 1 `preload` (`imagesrcset`/`imagesizes`), fixes broken AI `sizes`, auto-injects paired `width`+`height` (raster + SVG `viewBox`), async multi-breakpoint AVIF/WebP queue (384/480/768/1024w, zero TTFB blocking), YouTube/Vimeo static Facade + deferred `autoplay` video |
-| Fonts, Sections & A11y | On-demand `preconnect` (`crossorigin`), script-aware font preload governance (strips mismatched `latin` preload on `/ar/`), Top-50 static Metric Override fallbacks, below-fold `<section>` `content-visibility: auto`, WCAG 2.5.3 decoded CJK/Arabic `aria-label` + `rel="noopener"` |
-| AI / API & Admin | 7 REST endpoints (`/wp-json/evolutioncache/v1/{status,flush,purge,warm,warmer,critical-css,settings}`) + WP-CLI + 4-tab Bento Admin UI (live warmer bar, precision URL purge, API key vault) + frontend/admin toolbar dropdown (incl. one-click current-page purge) |
+| Precision purge & autonomous warmer | Zero-SQL SHA-256 `PurgeIndex` purges only edited post/Elementor page + multilingual variants + home/archives + `/page/N/` (never nukes site on WooCommerce orders); autonomous multi-layer warmer (WP-Cron + post-response FastCGI/LiteSpeed tick + HMAC loopback chain with cooldown + Admin browser fallback), CDATA + `hreflang` sitemap + DB fallback discovery, skips already-fresh pages, dual-UA support |
+| Hit rate & universal WP | 2026 full marketing/ad param normalization (`srsltid`, `gad_source`, `gbraid`, `wbraid`, `ttclid`, `fbclid`, `utm_*`, etc.), TranslatePress / WPML / Polylang directory anti-fragmentation & subdirectory `home_base` support, Elementor/Beaver/Divi/Bricks/WPBakery preview bypass, empty WooCommerce cart stays cached, `Set-Cookie: PHPSESSID` blocked from public cache |
+| Safe HTML & CSS engine | `WP_HTML_Tag_Processor` + O(N) fallback shields `<script>`/`<style>`/`<noscript>`; lexical CSS minifier preserves `calc(100% + 20px)`, `.nav :hover`, comments with apostrophes, `@font-face` semicolons, and relative `url()`; keeps `<body>` `<style>` in-place (zero cascade inversion); auto Critical CSS (≤20KB) with `@import` fail-open + Elementor `post-*.css` safety + Mode B REST push + low-priority `media="print"` defer |
+| JS delay engine | In-place `type="text/ec-delay"` (zero `<template>`/`<div>` wrappers), 12s default timeout (or `0` = interaction-only), ordered classic + ES module (`modulepreload`, dynamic `import()` / `import.meta`) execution, Elementor `frontend/element_handler_ready` & WP Interactivity API first-click replay, auto-`defer` for zero-dep lightweight switchers/menus (TranslatePress v3, Hello Elementor, etc.) with paired `*-js-extra` protection |
+| Images, LCP & Embeds | Smart LCP skips header logos/flags and `elementor-hidden-*` responsive widgets, fixes WP `loading="lazy"`, injects Slot 1 `preload` (`imagesrcset`/`imagesizes`), fixes broken AI `sizes`, auto-injects paired `width`+`height` (raster + SVG `viewBox`), protects fragile `<picture>` wrappers (Gutenberg cover/media-text, Swiper/Slick/Owl/Splide, WooCommerce product gallery), async multi-breakpoint AVIF/WebP queue (384/480/768/1024w, zero TTFB blocking), YouTube/Vimeo static Facade + deferred `autoplay` video |
+| Fonts, Sections & A11y | On-demand `preconnect` (`crossorigin`), script-aware font preload governance (strips mismatched `latin` preload on `/ar/`), Top-50 static Metric Override fallbacks, Elementor/sticky/fixed-safe below-fold `<section>` `content-visibility: auto`, WCAG 2.5.3 decoded CJK/Arabic `aria-label` + `rel="noopener"` |
+| AI / API & Admin | 8 REST endpoints (`/wp-json/evolutioncache/v1/{status,flush,purge,warm,warmer,warmer/tick,critical-css,settings}`) + WP-CLI + 4-tab Bento Admin UI (live autonomous warmer bar, WP-Cron health banner, precision URL purge, API key vault) + frontend/admin toolbar dropdown (incl. one-click current-page purge) |
 
 ### Installation
 
@@ -69,14 +69,14 @@ WordPress 5.8+, PHP 7.4+ (tested on PHP 7.4 / 8.2 / 8.4), Apache / Nginx / LiteS
 <a id="中文说明"></a>
 ## 中文说明
 
-EvolutionCache v2.0 是专为**现代 AI 建站 WordPress**（GeneratePress、多 `<section>` 落地页、大段内联 `<style>`、TranslatePress 多语种含 RTL、WooCommerce、Meta/Google 广告落地页）打造的轻量级整页缓存与前端双 100 加速引擎。
+EvolutionCache v2.1 是面向**全生态 WordPress 网站**（Elementor / Hello Elementor、Gutenberg / FSE、GeneratePress、Astra、Kadence、WooCommerce、TranslatePress / WPML / Polylang 多语种含 RTL 与子目录安装，以及 AI 建站落地页）打造的轻量级整页缓存与前端双 100 加速引擎。
 
-- **无许可证、无遥测、零第三方库、零外网请求（1A 铁律）。**
+- **无许可证、无遥测、零第三方库、零前端外网请求（1A 铁律）。**
 - **100% 白帽真优化**：坚决不用假 LCP 透明 PNG 或破坏 `lcp-discovery` 的黑科技，以极低 CPU/Inode 开销冲击 Mobile & Desktop 双 98–100 分。
 - **fail-open 架构**：每个模块独立容错，出错自动回退原始 HTML，绝不白屏。
-- **AI 一等公民**：7 个 REST 端点（支持 `X-EvolutionCache-Key` 密钥头或应用密码）+ WP-CLI + [`AGENTS.md`](AGENTS.md)。
+- **AI 一等公民**：8 个 REST 端点（支持 `X-EvolutionCache-Key` 密钥头或应用密码）+ WP-CLI + [`AGENTS.md`](AGENTS.md)。
 
-### 核心能力一览（v2.0）
+### 核心能力一览（v2.1）
 
 | 模块 | 说明 |
 |---|---|

@@ -57,6 +57,18 @@ final class CssSplitter {
 		'skip-link',
 		'focus',
 		'hover',
+		'wp-lightbox-',
+		'wp-elements-',
+		'wp-container-',
+		'wp-duotone-',
+		'is-root-container',
+		'customize-support',
+		'elementor-',
+		'e-',
+		'animated',
+		'swiper-',
+		'slick-',
+		'owl-',
 	);
 
 	/**
@@ -75,7 +87,8 @@ final class CssSplitter {
 		}
 
 		// Tiny stylesheets (<= 1.5KB) are cheaper to inline directly than pay an extra request.
-		if ( strlen( $css ) <= 1536 && strlen( $css ) <= $budgetBytes ) {
+		// Never inline @import stylesheets because callers may wrap output in @media (invalid CSS).
+		if ( strlen( $css ) <= 1536 && strlen( $css ) <= $budgetBytes && false === stripos( $css, '@import' ) ) {
 			return array(
 				'ok'           => true,
 				'critical'     => $css,
@@ -97,6 +110,56 @@ final class CssSplitter {
 		return $res;
 	}
 
+	public static function ltrimComments( string $stmt ): string {
+		$s = ltrim( $stmt );
+		while ( 0 === strpos( $s, '/*' ) ) {
+			$end = strpos( $s, '*/', 2 );
+			if ( false === $end ) {
+				return '';
+			}
+			$s = ltrim( substr( $s, $end + 2 ) );
+		}
+		return $s;
+	}
+
+	/**
+	 * Find the first `{` in a CSS statement starting at $offset, ignoring
+	 * CSS block comments and quoted strings.
+	 */
+	public static function findBraceOutsideComments( string $stmt, int $offset = 0 ): ?int {
+		$len = strlen( $stmt );
+		for ( $i = $offset; $i < $len; $i++ ) {
+			$c = $stmt[ $i ];
+			if ( '/' === $c && $i + 1 < $len && '*' === $stmt[ $i + 1 ] ) {
+				$end = strpos( $stmt, '*/', $i + 2 );
+				if ( false === $end ) {
+					return null;
+				}
+				$i = $end + 1;
+				continue;
+			}
+			if ( '"' === $c || "'" === $c ) {
+				$q = $c;
+				$i++;
+				while ( $i < $len ) {
+					if ( '\\' === $stmt[ $i ] && $i + 1 < $len ) {
+						$i += 2;
+						continue;
+					}
+					if ( $stmt[ $i ] === $q ) {
+						break;
+					}
+					$i++;
+				}
+				continue;
+			}
+			if ( '{' === $c ) {
+				return $i;
+			}
+		}
+		return null;
+	}
+
 	/**
 	 * Conservatively prune unused selectors from WordPress core stylesheets
 	 * (wp-block-library, classic-theme-styles, global-styles-inline-css) based
@@ -107,17 +170,18 @@ final class CssSplitter {
 		$out        = '';
 
 		foreach ( $statements as $stmt ) {
-			$trimmed = ltrim( $stmt );
+			$trimmed = self::ltrimComments( $stmt );
 			if ( '' === $trimmed ) {
 				continue;
 			}
+			$leadOffset = strlen( $stmt ) - strlen( $trimmed );
 
 			// Always preserve @charset, @import, @font-face, @keyframes, @layer declarations.
 			if ( '@' === $trimmed[0] ) {
 				if ( 0 === stripos( $trimmed, '@media' ) || 0 === stripos( $trimmed, '@supports' ) ) {
-					$brace = strpos( $stmt, '{' );
+					$brace = self::findBraceOutsideComments( $stmt, $leadOffset );
 					$last  = strrpos( $stmt, '}' );
-					if ( false !== $brace && false !== $last && $last > $brace ) {
+					if ( null !== $brace && false !== $last && $last > $brace ) {
 						$inner  = substr( $stmt, $brace + 1, $last - $brace - 1 );
 						$pruned = self::pruneCoreCss( $inner, $ctx );
 						if ( '' !== trim( $pruned ) ) {
@@ -130,12 +194,12 @@ final class CssSplitter {
 				continue;
 			}
 
-			$brace = strpos( $stmt, '{' );
-			if ( false === $brace ) {
+			$brace = self::findBraceOutsideComments( $stmt, $leadOffset );
+			if ( null === $brace ) {
 				$out .= $stmt;
 				continue;
 			}
-			$prelude = trim( substr( $stmt, 0, $brace ) );
+			$prelude = trim( substr( $stmt, $leadOffset, $brace - $leadOffset ) );
 			$body    = substr( $stmt, $brace );
 
 			// Keep :root / html / body / * / CSS variable rules unconditionally.
@@ -166,10 +230,11 @@ final class CssSplitter {
 		$critLen     = 0;
 
 		foreach ( $statements as $stmt ) {
-			$trimmed = ltrim( $stmt );
+			$trimmed = self::ltrimComments( $stmt );
 			if ( '' === $trimmed ) {
 				continue;
 			}
+			$leadOffset = strlen( $stmt ) - strlen( $trimmed );
 
 			// At-rules.
 			if ( '@' === $trimmed[0] ) {
@@ -201,12 +266,13 @@ final class CssSplitter {
 
 				// @media / @supports / @container: split inside while keeping @media wrapper (incl. Desktop min-width:901px!).
 				if ( 0 === stripos( $trimmed, '@media' ) || 0 === stripos( $trimmed, '@supports' ) || 0 === stripos( $trimmed, '@container' ) ) {
-					$brace = strpos( $stmt, '{' );
+					$brace = self::findBraceOutsideComments( $stmt, $leadOffset );
 					$last  = strrpos( $stmt, '}' );
-					if ( false !== $brace && false !== $last && $last > $brace ) {
-						$header = substr( $stmt, 0, $brace + 1 );
+					if ( null !== $brace && false !== $last && $last > $brace ) {
+						$header      = substr( $stmt, 0, $brace + 1 );
+						$headerClean = substr( $stmt, $leadOffset, $brace + 1 - $leadOffset );
 						// Print-only media never belongs in critical CSS.
-						if ( preg_match( '/^@media\s+print\b/i', trim( $header ) ) ) {
+						if ( preg_match( '/^@media\s+print\b/i', trim( $headerClean ) ) ) {
 							$nonCrit .= $stmt;
 							continue;
 						}
@@ -240,12 +306,12 @@ final class CssSplitter {
 			}
 
 			// Standard CSS rule: selector { declarations }
-			$brace = strpos( $stmt, '{' );
-			if ( false === $brace ) {
+			$brace = self::findBraceOutsideComments( $stmt, $leadOffset );
+			if ( null === $brace ) {
 				$nonCrit .= $stmt;
 				continue;
 			}
-			$prelude = trim( substr( $stmt, 0, $brace ) );
+			$prelude = trim( substr( $stmt, $leadOffset, $brace - $leadOffset ) );
 			$body    = substr( $stmt, $brace );
 
 			$isCritical = false;
@@ -335,10 +401,9 @@ final class CssSplitter {
 				continue;
 			}
 
-			// Strip ONLY unescaped attribute selectors [...] and pseudo-classes/elements :...(...)
+			// Strip ONLY unescaped attribute selectors [...] and (nested) pseudo-classes/elements :...(...)
 			// so Tailwind escaped classes like `.md\:grid-cols-2`, `.w-1\/2`, `.bg-\[\#fff\]` stay intact!
-			$clean = (string) preg_replace( '/(?<!\\\\)\[(?:\\\\.|[^\]])*\]/', '', $sel );
-			$clean = (string) preg_replace( '/(?<!\\\\)::?[a-zA-Z-]+(?:\([^)]*\))?/', '', $clean );
+			$clean = self::stripAttributesAndPseudos( $sel );
 
 			// Extract explicit #ids and .classes (supporting CSS backslash & hex-digit escapes like .\32 xl\:grid-cols-2).
 			$hasExplicit = false;
@@ -446,11 +511,16 @@ final class CssSplitter {
 			if ( '' === $sel ) {
 				continue;
 			}
+			// Strip attributes and (nested) functional pseudo-classes BEFORE splitting combinators
+			// so `.card:is(.a > .b)` resolves its subject to `.card` rather than `.b)`.
+			$clean = trim( self::stripAttributesAndPseudos( $sel ), " \t\r\n>+~" );
+			if ( '' === $clean ) {
+				continue;
+			}
 			// Take the rightmost compound selector (subject).
-			$parts = preg_split( '/[\s>+~]+/', $sel );
-			$subj  = is_array( $parts ) && ! empty( $parts ) ? end( $parts ) : $sel;
-			$subj  = strtolower( (string) preg_replace( '/(?<!\\\\)::?[a-zA-Z-]+(?:\([^)]*\))?/', '', (string) $subj ) );
-			$subj  = trim( $subj );
+			$parts = preg_split( '/[\s>+~]+/', $clean );
+			$subj  = is_array( $parts ) && ! empty( $parts ) ? end( $parts ) : $clean;
+			$subj  = strtolower( trim( (string) $subj ) );
 			if ( '' !== $subj ) {
 				$keys[] = $subj;
 			}
@@ -459,7 +529,103 @@ final class CssSplitter {
 	}
 
 	/**
-	 * Split comma-separated selector list while respecting commas inside :is(...)/:not(...).
+	 * O(N) balanced-parenthesis & bracket stripper for attribute selectors [...] and
+	 * nested functional pseudo-classes (:where(:not(...)), :is(...), :has(...)),
+	 * preserving CSS backslash escapes (e.g. Tailwind `.md\:grid-cols-2`, `.bg-\[\#fff\]`).
+	 */
+	private static function stripAttributesAndPseudos( string $sel ): string {
+		$len = strlen( $sel );
+		$out = '';
+
+		for ( $i = 0; $i < $len; $i++ ) {
+			$c = $sel[ $i ];
+
+			// Preserve CSS backslash escapes verbatim.
+			if ( '\\' === $c && $i + 1 < $len ) {
+				$out .= $c . $sel[ $i + 1 ];
+				$i++;
+				continue;
+			}
+
+			// Strip unescaped attribute selector [...] respecting quotes and backslash escapes.
+			if ( '[' === $c ) {
+				$i++;
+				$quote = '';
+				while ( $i < $len ) {
+					$ac = $sel[ $i ];
+					if ( '\\' === $ac && $i + 1 < $len ) {
+						$i += 2;
+						continue;
+					}
+					if ( '' !== $quote ) {
+						if ( $ac === $quote ) {
+							$quote = '';
+						}
+						$i++;
+						continue;
+					}
+					if ( '"' === $ac || "'" === $ac ) {
+						$quote = $ac;
+					} elseif ( ']' === $ac ) {
+						break;
+					}
+					$i++;
+				}
+				continue;
+			}
+
+			// Strip unescaped pseudo-classes / pseudo-elements `:?ident` and balanced `(...)`.
+			if ( ':' === $c ) {
+				$j = $i + 1;
+				if ( $j < $len && ':' === $sel[ $j ] ) {
+					$j++;
+				}
+				if ( $j < $len && ( ctype_alpha( $sel[ $j ] ) || '_' === $sel[ $j ] || '-' === $sel[ $j ] ) ) {
+					$j++;
+					while ( $j < $len && ( ctype_alnum( $sel[ $j ] ) || '-' === $sel[ $j ] || '_' === $sel[ $j ] ) ) {
+						$j++;
+					}
+					if ( $j < $len && '(' === $sel[ $j ] ) {
+						$j++;
+						$pDepth = 1;
+						$pQuote = '';
+						while ( $j < $len && $pDepth > 0 ) {
+							$pc = $sel[ $j ];
+							if ( '\\' === $pc && $j + 1 < $len ) {
+								$j += 2;
+								continue;
+							}
+							if ( '' !== $pQuote ) {
+								if ( $pc === $pQuote ) {
+									$pQuote = '';
+								}
+								$j++;
+								continue;
+							}
+							if ( '"' === $pc || "'" === $pc ) {
+								$pQuote = $pc;
+							} elseif ( '(' === $pc ) {
+								$pDepth++;
+							} elseif ( ')' === $pc ) {
+								$pDepth--;
+							}
+							$j++;
+						}
+					}
+					$i = $j - 1;
+					continue;
+				}
+			}
+
+			$out .= $c;
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Split comma-separated selector list while respecting commas inside :is(...)/:not(...),
+	 * attribute selectors [...], and quoted strings.
 	 *
 	 * @return array<int,string>
 	 */
@@ -467,12 +633,23 @@ final class CssSplitter {
 		$len   = strlen( $prelude );
 		$out   = array();
 		$depth = 0;
+		$quote = '';
 		$start = 0;
 
 		for ( $i = 0; $i < $len; $i++ ) {
 			$c = $prelude[ $i ];
 			if ( '\\' === $c && $i + 1 < $len ) {
 				$i++;
+				continue;
+			}
+			if ( '' !== $quote ) {
+				if ( $c === $quote ) {
+					$quote = '';
+				}
+				continue;
+			}
+			if ( '"' === $c || "'" === $c ) {
+				$quote = $c;
 				continue;
 			}
 			if ( '(' === $c || '[' === $c ) {

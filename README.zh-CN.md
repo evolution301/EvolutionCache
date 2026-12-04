@@ -1,4 +1,4 @@
-# EvolutionCache v2.0 中文说明（完整版）
+# EvolutionCache v2.1 中文说明（完整版）
 
 > 本文档是 [README.md](README.md) 中文部分的展开。English users: see [README.md](README.md).
 
@@ -16,13 +16,13 @@ EvolutionCache 是一个**面向现代 AI 建站 WordPress 的轻量级整页缓
 |---|---|
 | 整页缓存与 SWR | SHA-256 哈希路径、纯体分离（`.meta.json`/`.html`/`.gz`/`.br`）、ETag 304、合并 `Vary`、TTL + SWR 86400s 过期先返旧页（严格 `no-store`）+ 后台同源 HMAC 静默重建 |
 | LiteSpeed / CDN 协同 | 自动检测 Hostinger / LiteSpeed 发 `X-LiteSpeed-Tag`/`X-LiteSpeed-Purge`（零外联）；输出剩余 `s-maxage` + `Age` + `Link:` Early Hints；语言 Cookie 视图自动降级 `private` 防跨语种投毒 |
-| 精准失效与游标预热 | 零 SQL `PurgeIndex` 按文章/商品 + TranslatePress 多语种变体 + `/page/N/` + 首页/归档页精准清除；断点游标异步预热（支持 100 子 sitemap + CDATA + `hreflang` + 跳已热页 + 限流并发 + 移动/桌面双 UA） |
-| 2026 营销参数与多语种 | 自动归一化 38 项广告/自然点击参数（`srsltid`/`gad_source`/`gbraid`/`wbraid`/`ttclid`/`fbclid`/`utm_*` 等）；TranslatePress 6 语种（含 RTL `/ar/`）前缀防碎片；空购物车保持缓存；禁缓 `Set-Cookie: PHPSESSID` |
-| 安全 HTML 与 CSS | `WP_HTML_Tag_Processor` + O(N) 状态机保护 `<script>` 不被改写；词法压缩守护 `calc(100% + 20px)`、`.nav :hover`、`@font-face` 分号与相对 `url()`；`<body>` `<style>` 原位保序不反转层叠；自动 Critical CSS（≤20KB）+ Mode B REST 推送 + `media="print"` 低优异步 |
-| JS 交互延迟引擎 | 原位 `type="text/ec-delay"`（零 `<template>`/`<div>`）、默认 12000ms 超时（`0`=纯交互无 `setTimeout`）、按序串行执行 + `DOMContentLoaded`/`load`/首次点击重放；排除外链自动降级 `defer` 并连带保护 `*-js-extra` |
-| 图片 / LCP / 媒体 | 智能跳过 Header Logo 与国旗精准锁定 Hero LCP、纠正 WP 误加 `loading="lazy"`、Slot 1 `imagesrcset` 预加载、自动纠偏 AI 错写 `sizes`、本地位图与 SVG `viewBox` 自动补宽高锁死 CLS=0、异步后台多断点 384/480/768/1024w WebP/AVIF（零阻塞冷 TTFB）、YouTube/Vimeo Facade + 视频延后挂载 |
-| 字体 / Section / A11y | 按需 `preconnect`（带 `crossorigin`）、按 `<html lang>` 剥离跨语种冗余字体 preload、Top-50 静态 Metric Override Fallback、首屏外 `<section>` `content-visibility: auto`、WCAG 2.5.3 中/阿文 `aria-label` 与 `rel="noopener"` |
-| 管理后台与 AI API | 4 标签 Bento 控制面板（含实时预热进度、精准 URL 清除、API 密钥掩码/显示/复制）、前后台工具栏下拉菜单（含前台「清除当前页缓存」）、POST 安全表单、7 个 REST 端点 + WP-CLI + `AGENTS.md` |
+| 精准失效与自驱预热 | 零 SQL `PurgeIndex` 按文章/Elementor 页面/商品 + TranslatePress/WPML/Polylang 多语种变体 + `/page/N/` + 首页/归档页精准清除；多通道自驱预热（WP-Cron + FastCGI/LiteSpeed 响应后切片 + HMAC 环回自驱与冷却 + 后台浏览器接力），支持 100 子 sitemap + CDATA + `hreflang` + DB 兜底发现 + 跳已热页 + 限流并发 + 双 UA |
+| 2026 营销参数与通用 WP 兼容 | 自动归一化 38 项广告/自然点击参数（`srsltid`/`gad_source`/`gbraid`/`wbraid`/`ttclid`/`fbclid`/`utm_*` 等）；TranslatePress/WPML/Polylang 多语种与子目录 `home_base` 防碎片；Elementor/Divi/Bricks/Beaver/WPBakery 编辑器自动旁路；空购物车保持缓存；禁缓 `Set-Cookie: PHPSESSID` |
+| 安全 HTML 与 CSS | `WP_HTML_Tag_Processor` + O(N) 状态机保护 `<script>` 不被改写；词法压缩守护 `calc(100% + 20px)`、`.nav :hover`、`@font-face` 分号与相对 `url()`；`<body>` `<style>` 原位保序不反转层叠；自动 Critical CSS（≤20KB，含 `@import` fail-open 与 Elementor `post-*.css` 保护）+ Mode B REST 推送 + `media="print"` 低优异步 |
+| JS 交互延迟引擎 | 原位 `type="text/ec-delay"`（零 `<template>`/`<div>`）、默认 12000ms 超时（`0`=纯交互无 `setTimeout`）、经典脚本与 ES Module（`modulepreload`、动态 `import()`/`import.meta`）按序执行 + Elementor/Interactivity API 首次点击重放；零依赖轻量语言切换器/菜单脚本（如 TranslatePress v3、Hello Elementor）自动保留 `defer` 并连带保护 `*-js-extra` |
+| 图片 / LCP / 媒体 | 智能跳过 Header Logo、国旗与 `elementor-hidden-*` 响应式隐藏节点精准锁定 Hero LCP、纠正 WP 误加 `loading="lazy"`、Slot 1 `imagesrcset` 预加载、自动纠偏错写 `sizes`、本地位图与 SVG `viewBox` 自动补宽高锁死 CLS=0、保护 Gutenberg/轮播/WooCommerce 图库 `<picture>` 脆弱容器、异步多断点 384/480/768/1024w WebP/AVIF（零阻塞冷 TTFB）、YouTube/Vimeo Facade + 视频延后挂载 |
+| 字体 / Section / A11y | 按需 `preconnect`（带 `crossorigin`）、按 `<html lang>` 剥离跨语种冗余字体 preload、Top-50 静态 Metric Override Fallback、Elementor/粘性/固定定位安全的首屏外 `<section>` `content-visibility: auto`、WCAG 2.5.3 中/阿文 `aria-label` 与 `rel="noopener"` |
+| 管理后台与 AI API | 4 标签 Bento 控制面板（含实时自驱预热进度、WP-Cron 健康提示、精准 URL 清除、API 密钥掩码/显示/复制）、前后台工具栏下拉菜单（含前台「清除当前页缓存」）、POST 安全表单、8 个 REST 端点（含 `POST /warmer/tick`）+ WP-CLI + `AGENTS.md` |
 
 ## AI 工具接管指南
 

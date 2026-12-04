@@ -324,10 +324,11 @@
 		});
 	}
 
-	/* ---------- 4. Live Warmer Progress Polling (REST /evolutioncache/v1/warmer) ---------- */
+	/* ---------- 4. Live Warmer Progress Polling & Autonomous Driver ---------- */
 
 	function initWarmerPoll() {
-		if (!cfg.warmerUrl || (!cfg.warmerRunning && cfg.fcMsg !== 'warming')) {
+		var shouldStart = !!(cfg.warmerRunning || cfg.warmerPending || cfg.warmerHasRemaining || cfg.fcMsg === 'warming');
+		if (!cfg.warmerUrl || !shouldStart) {
 			return;
 		}
 		var bar = document.getElementById('ec-warmer-bar');
@@ -339,10 +340,78 @@
 		}
 
 		var polls = 0;
-		var maxPolls = 60;
+		var maxPolls = 180;
 		var timerId = 0;
+		var inFlight = false;
+		var destroyed = false;
+		var errCount = 0;
+		var maxErrs = 5;
 		var initialUpdatedAt = parseInt(cfg.warmerUpdatedAt, 10) || 0;
-		var seenNewActivity = !!cfg.warmerRunning;
+		var seenNewActivity = !!(cfg.warmerRunning || cfg.warmerPending || cfg.warmerHasRemaining);
+
+		function isSameOriginUrl(rawUrl) {
+			try {
+				var u = new URL(rawUrl, window.location.origin);
+				return u.origin === window.location.origin && (u.protocol === 'http:' || u.protocol === 'https:');
+			} catch (e) {
+				return false;
+			}
+		}
+
+		function warmClientBatch(urls) {
+			var valid = [];
+			for (var i = 0; i < urls.length; i++) {
+				if (typeof urls[i] === 'string' && isSameOriginUrl(urls[i])) {
+					valid.push(urls[i]);
+				}
+			}
+			if (!valid.length) {
+				return Promise.resolve([]);
+			}
+			var attempted = [];
+			if (cfg.cliServer) {
+				var runNext = function (idx) {
+					if (idx >= valid.length || destroyed) {
+						return Promise.resolve(attempted);
+					}
+					var u = valid[idx];
+					return window.fetch(u, {
+						method: 'GET',
+						credentials: 'omit',
+						cache: 'no-store'
+					})
+						.then(function () {
+							attempted.push(u);
+						})
+						.catch(function () {
+							// Count network failures as attempted so server increments retry count toward MAX_RETRIES.
+							attempted.push(u);
+						})
+						.then(function () {
+							return runNext(idx + 1);
+						});
+				};
+				return runNext(0);
+			}
+			return Promise.all(
+				valid.map(function (u) {
+					return window.fetch(u, {
+						method: 'GET',
+						credentials: 'omit',
+						cache: 'no-store'
+					})
+						.then(function () {
+							attempted.push(u);
+						})
+						.catch(function () {
+							// Count network failures as attempted so server increments retry count toward MAX_RETRIES.
+							attempted.push(u);
+						});
+				})
+			).then(function () {
+				return attempted;
+			});
+		}
 
 		function renderState(d) {
 			if (!d || typeof d !== 'object') {
@@ -354,9 +423,10 @@
 			var failed = parseInt(d.failed, 10) || 0;
 			var completed = total > 0 ? Math.min(done + skipped + failed, total) : 0;
 			var pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+			var active = !!(d.running || d.pending || d.has_remaining);
 
 			bar.style.inlineSize = pct + '%';
-			bar.classList.toggle('ec-progress-bar--ok', !d.running && total > 0 && pct >= 100);
+			bar.classList.toggle('ec-progress-bar--ok', !active && total > 0 && pct >= 100);
 			var track = bar.parentElement;
 			if (track) {
 				track.setAttribute('aria-valuenow', String(pct));
@@ -365,11 +435,10 @@
 				pctEl.textContent = total > 0 ? (pct + '%') : '—';
 			}
 			if (pillEl) {
-				var isRun = !!d.running;
-				pillEl.className = 'ec-pill ' + (isRun ? 'ec-pill--info' : 'ec-pill--muted');
+				pillEl.className = 'ec-pill ' + (active ? 'ec-pill--info' : 'ec-pill--muted');
 				var pillText = document.getElementById('ec-warmer-pill-text');
 				if (pillText) {
-					pillText.textContent = isRun ? (i18n.running || '预热运行中') : (i18n.idle || '预热空闲');
+					pillText.textContent = active ? (i18n.running || '预热运行中') : (i18n.idle || '预热空闲');
 				}
 			}
 			if (total > 0) {
@@ -381,42 +450,143 @@
 			}
 		}
 
-		function pollOnce() {
-			polls++;
-			if (polls > maxPolls) {
-				return;
+		function requestTickOrStatus(clientWarmed) {
+			if (cfg.warmerTickUrl) {
+				return window.fetch(cfg.warmerTickUrl, {
+					method: 'POST',
+					credentials: 'same-origin',
+					headers: {
+						'Content-Type': 'application/json',
+						'X-WP-Nonce': cfg.restNonce || ''
+					},
+					body: JSON.stringify({
+						clientWarmed: Array.isArray(clientWarmed) ? clientWarmed : []
+					})
+				});
 			}
-			window.fetch(cfg.warmerUrl, {
+			return window.fetch(cfg.warmerUrl, {
 				credentials: 'same-origin',
 				headers: {
 					'X-WP-Nonce': cfg.restNonce || ''
 				}
-			})
+			});
+		}
+
+		function scheduleRetry(pendingAck) {
+			if (destroyed || errCount >= maxErrs) {
+				return;
+			}
+			errCount++;
+			var delay = 1000 * Math.pow(2, errCount - 1);
+			timerId = window.setTimeout(function () {
+				step(pendingAck);
+			}, delay);
+		}
+
+		function step(clientWarmed) {
+			if (destroyed || inFlight) {
+				return;
+			}
+			polls++;
+			if (polls > maxPolls) {
+				return;
+			}
+			inFlight = true;
+			var permanentErr = false;
+			requestTickOrStatus(clientWarmed)
 				.then(function (r) {
-					return r.ok ? r.json() : null;
+					if (!r) {
+						return null;
+					}
+					if (!r.ok) {
+						var st = parseInt(r.status, 10) || 0;
+						if (st === 401 || st === 403 || st === 404 || (st >= 400 && st < 500 && st !== 408 && st !== 429)) {
+							permanentErr = true;
+						}
+						return null;
+					}
+					return r.json();
 				})
 				.then(function (data) {
-					if (!data) {
+					if (destroyed) {
+						inFlight = false;
 						return;
 					}
+					if (!data || typeof data !== 'object') {
+						inFlight = false;
+						if (!permanentErr) {
+							scheduleRetry(clientWarmed);
+						}
+						return;
+					}
+					errCount = 0;
 					var updatedAt = parseInt(data.updated_at, 10) || 0;
-					if (data.running || updatedAt > initialUpdatedAt) {
+					if (data.running || data.pending || data.has_remaining || updatedAt > initialUpdatedAt) {
 						seenNewActivity = true;
 					}
 					renderState(data);
-					if (data.running || (cfg.fcMsg === 'warming' && !seenNewActivity && polls < 10)) {
-						timerId = window.setTimeout(pollOnce, 2000);
+
+					if (Array.isArray(data.client_batch) && data.client_batch.length > 0) {
+						warmClientBatch(data.client_batch).then(function (attempted) {
+							inFlight = false;
+							if (!destroyed) {
+								timerId = window.setTimeout(function () {
+									step(attempted);
+								}, 60);
+							}
+						});
+						return;
+					}
+
+					inFlight = false;
+					if (data.running || data.pending || data.has_remaining || (cfg.fcMsg === 'warming' && !seenNewActivity && polls < 10)) {
+						timerId = window.setTimeout(function () {
+							step([]);
+						}, (data.pending || data.has_remaining) ? 500 : 1800);
 					}
 				})
 				.catch(function () {
-					// Fail silently if user navigates away or network blips.
+					inFlight = false;
+					scheduleRetry(clientWarmed);
 				});
 		}
 
-		timerId = window.setTimeout(pollOnce, 1200);
+		var initialDelay = ((cfg.cliServer || cfg.warmerLoopbackBlocked) && cfg.fcMsg !== 'warming') ? 2000 : 250;
+		var initialScheduled = false;
+		var loadFallbackId = 0;
+
+		function scheduleInitialStep() {
+			if (destroyed || initialScheduled) {
+				return;
+			}
+			initialScheduled = true;
+			if (loadFallbackId) {
+				window.clearTimeout(loadFallbackId);
+				loadFallbackId = 0;
+			}
+			window.removeEventListener('load', scheduleInitialStep);
+			timerId = window.setTimeout(function () {
+				step([]);
+			}, initialDelay);
+		}
+
+		if (document.readyState === 'complete') {
+			scheduleInitialStep();
+		} else {
+			window.addEventListener('load', scheduleInitialStep);
+			loadFallbackId = window.setTimeout(scheduleInitialStep, 5000);
+		}
+
 		window.addEventListener('beforeunload', function () {
+			destroyed = true;
+			window.removeEventListener('load', scheduleInitialStep);
+			if (loadFallbackId) {
+				window.clearTimeout(loadFallbackId);
+				loadFallbackId = 0;
+			}
 			if (timerId) {
 				window.clearTimeout(timerId);
+				timerId = 0;
 			}
 		});
 	}

@@ -168,7 +168,8 @@ final class Images {
 
 					// Wrap in <picture style="display:contents"> whenever AVIF OR WebP variants exist
 					// so WebP-only servers serve WebP even when WP core already populated <img srcset>.
-					if ( ! $inPic && ( ! empty( $variants['avif'] ) || ! empty( $variants['webp'] ) ) ) {
+					$skipPicture = ! empty( $info['skip_picture'] ) || self::hasPictureOptOut( $parsed );
+					if ( ! $inPic && ! $skipPicture && ( ! empty( $variants['avif'] ) || ! empty( $variants['webp'] ) ) ) {
 						if ( ! empty( $variants['avif'] ) ) {
 							$pictureWrapAvif = self::formatSrcset( $variants['avif'] );
 						}
@@ -206,9 +207,10 @@ final class Images {
 					$inPic ? ( $scan['pictures'][ $info['picture_index'] ] ?? array() ) : array()
 				);
 			} else {
+				$isAriaHiddenImg = ! empty( $info['in_hidden'] ) || self::isImgAriaHidden( $parsed );
 				if ( $inHead ) {
 					// Header/nav logos & flags stay eager without consuming main-content $eagerAssigned slots.
-				} elseif ( ! $isTrack && ! $info['in_footer'] && $eagerAssigned < $eagerCount && ! self::isSmallIcon( $parsed, $dims, $src ) ) {
+				} elseif ( ! $isTrack && ! $info['in_footer'] && empty( $info['in_popup'] ) && ! $isAriaHiddenImg && $eagerAssigned < $eagerCount && ! self::isSmallIcon( $parsed, $dims, $src ) ) {
 					$eagerAssigned++;
 					// Keep eager (do NOT add loading="lazy").
 				} elseif ( $imgLazy && ! $isTrack && '' !== $src && ! $isData ) {
@@ -379,9 +381,15 @@ final class Images {
 		$pos          = 0;
 		$headerDepth  = 0;
 		$footerDepth  = 0;
+		$popupDepth   = 0;
+		$hiddenDepth  = 0;
+		$respHidDepth = 0;
+		$picSkipDepth = 0;
 		$sectionDepth = 0;
 		$topSection   = 0;
 		$activePic    = -1;
+		$tagStack     = array();
+		$tagIndices   = array();
 
 		while ( $pos < $len ) {
 			$lt = strpos( $work, '<', $pos );
@@ -396,14 +404,41 @@ final class Images {
 					break;
 				}
 				$closeName = strtolower( trim( substr( $work, $lt + 2, $gt - $lt - 2 ) ) );
-				if ( ( 'header' === $closeName || 'nav' === $closeName ) && $headerDepth > 0 ) {
-					$headerDepth--;
-				} elseif ( 'footer' === $closeName && $footerDepth > 0 ) {
-					$footerDepth--;
-				} elseif ( 'section' === $closeName && $sectionDepth > 0 ) {
-					$sectionDepth--;
-				} elseif ( 'picture' === $closeName ) {
-					$activePic = -1;
+				if ( ! empty( $tagIndices[ $closeName ] ) ) {
+					$matchIdx = $tagIndices[ $closeName ][ count( $tagIndices[ $closeName ] ) - 1 ];
+					while ( count( $tagStack ) > $matchIdx ) {
+						$frame = array_pop( $tagStack );
+						$fTag  = $frame[0];
+						$flags = $frame[1];
+						array_pop( $tagIndices[ $fTag ] );
+						if ( empty( $tagIndices[ $fTag ] ) ) {
+							unset( $tagIndices[ $fTag ] );
+						}
+						if ( ( $flags & 1 ) && $headerDepth > 0 ) {
+							$headerDepth--;
+						}
+						if ( ( $flags & 2 ) && $footerDepth > 0 ) {
+							$footerDepth--;
+						}
+						if ( ( $flags & 4 ) && $popupDepth > 0 ) {
+							$popupDepth--;
+						}
+						if ( ( $flags & 8 ) && $hiddenDepth > 0 ) {
+							$hiddenDepth--;
+						}
+						if ( ( $flags & 16 ) && $respHidDepth > 0 ) {
+							$respHidDepth--;
+						}
+						if ( ( $flags & 32 ) && $picSkipDepth > 0 ) {
+							$picSkipDepth--;
+						}
+						if ( ( $flags & 64 ) && $sectionDepth > 0 ) {
+							$sectionDepth--;
+						}
+						if ( $flags & 128 ) {
+							$activePic = -1;
+						}
+					}
 				}
 				$pos = $gt + 1;
 				continue;
@@ -426,23 +461,58 @@ final class Images {
 			$tag        = strtolower( substr( $work, $lt + 1, $nameEnd - $lt - 1 ) );
 			$openTag    = substr( $work, $lt, $gt - $lt + 1 );
 			$selfClose  = isset( SafeScanner::VOID_TAGS[ $tag ] ) || SafeScanner::isSelfClosingTag( $work, $lt, $gt );
-			$curSection = ( $sectionDepth > 0 ) ? $topSection : null;
+			$curSection = ( 0 === $headerDepth && 0 === $footerDepth && 0 === $popupDepth && $sectionDepth > 0 ) ? $topSection : null;
 
 			if ( ! $selfClose ) {
-				if ( 'header' === $tag || 'nav' === $tag ) {
+				$isHeader  = ( 'header' === $tag || 'nav' === $tag );
+				$isFooter  = ( 'footer' === $tag );
+				$isPopup   = self::isPopupOpenTag( $tag, $openTag );
+				$isHidden  = self::isHiddenAncestorOpenTag( $openTag );
+				$isRespHid = self::isRespHiddenOpenTag( $openTag );
+				$isPicSkip = self::isFragilePicContainerOpenTag( $openTag );
+				$isSection = ( 'section' === $tag );
+				$isPicture = ( 'picture' === $tag );
+
+				if ( $isHeader ) {
 					$headerDepth++;
-				} elseif ( 'footer' === $tag ) {
+				} elseif ( $isFooter ) {
 					$footerDepth++;
-				} elseif ( 'section' === $tag ) {
-					if ( 0 === $sectionDepth ) {
+				} elseif ( $isSection ) {
+					if ( 0 === $sectionDepth && 0 === $headerDepth && 0 === $footerDepth && 0 === $popupDepth && ! $isPopup ) {
 						$topSection++;
 					}
 					$sectionDepth++;
-					$curSection = $topSection;
-				} elseif ( 'picture' === $tag ) {
+					if ( 0 === $headerDepth && 0 === $footerDepth && 0 === $popupDepth && ! $isPopup ) {
+						$curSection = $topSection;
+					}
+				} elseif ( $isPicture ) {
 					$activePic              = count( $pictures );
 					$pictures[ $activePic ] = array();
 				}
+
+				if ( $isPopup ) {
+					$popupDepth++;
+				}
+				if ( $isHidden ) {
+					$hiddenDepth++;
+				}
+				if ( $isRespHid ) {
+					$respHidDepth++;
+				}
+				if ( $isPicSkip ) {
+					$picSkipDepth++;
+				}
+
+				$flags = ( $isHeader ? 1 : 0 )
+					| ( $isFooter ? 2 : 0 )
+					| ( $isPopup ? 4 : 0 )
+					| ( $isHidden ? 8 : 0 )
+					| ( $isRespHid ? 16 : 0 )
+					| ( $isPicSkip ? 32 : 0 )
+					| ( $isSection ? 64 : 0 )
+					| ( $isPicture ? 128 : 0 );
+				$tagIndices[ $tag ][] = count( $tagStack );
+				$tagStack[]           = array( $tag, $flags );
 			}
 
 			if ( 'source' === $tag && $activePic >= 0 ) {
@@ -455,15 +525,20 @@ final class Images {
 				);
 			} elseif ( 'img' === $tag ) {
 				$imgs[] = array(
-					'start'         => $lt,
-					'end'           => $gt + 1,
-					'parsed'        => SafeScanner::parseOpenTag( $openTag ),
-					'in_header'     => ( $headerDepth > 0 ),
-					'in_footer'     => ( $footerDepth > 0 ),
-					'section'       => $curSection,
-					'picture_index' => $activePic,
+					'start'          => $lt,
+					'end'            => $gt + 1,
+					'offset'         => $lt,
+					'parsed'         => SafeScanner::parseOpenTag( $openTag ),
+					'in_header'      => ( $headerDepth > 0 ),
+					'in_footer'      => ( $footerDepth > 0 ),
+					'in_popup'       => ( $popupDepth > 0 ),
+					'in_hidden'      => ( $hiddenDepth > 0 ),
+					'in_resp_hidden' => ( $respHidDepth > 0 ),
+					'skip_picture'   => ( $picSkipDepth > 0 ),
+					'section'        => $curSection,
+					'picture_index'  => $activePic,
 				);
-			} elseif ( 'video' === $tag && 0 === $headerDepth && 0 === $footerDepth && ( null === $curSection || $curSection <= 2 ) ) {
+			} elseif ( 'video' === $tag && 0 === $headerDepth && 0 === $footerDepth && 0 === $popupDepth && 0 === $hiddenDepth && 0 === $respHidDepth && ( null === $curSection || $curSection <= 2 ) ) {
 				$poster = SafeScanner::getAttr( $openTag, 'poster' );
 				if ( null !== $poster && '' !== trim( $poster ) && 0 !== stripos( $poster, 'data:' ) ) {
 					$posters[] = array(
@@ -473,8 +548,8 @@ final class Images {
 				}
 			}
 
-			// Capture Hero inline CSS background-image in first 2 sections (or top of body).
-			if ( 0 === $headerDepth && 0 === $footerDepth && ( null === $curSection || $curSection <= 2 ) && $lt < 20000 ) {
+			// Capture Hero inline CSS background-image in first 2 sections (or top of body), outside header/footer/popup/hidden.
+			if ( 0 === $headerDepth && 0 === $footerDepth && 0 === $popupDepth && 0 === $hiddenDepth && 0 === $respHidDepth && ( null === $curSection || $curSection <= 2 ) && $lt < 20000 ) {
 				if ( false !== stripos( $openTag, 'background' ) && false !== stripos( $openTag, 'url(' ) ) {
 					$styleVal = (string) SafeScanner::getAttr( $openTag, 'style' );
 					if ( preg_match( '/background(?:-image)?\s*:[^;]*url\(\s*["\']?([^"\')\s]+)["\']?\s*\)/i', $styleVal, $bm ) ) {
@@ -509,9 +584,10 @@ final class Images {
 		$bestIdx     = -1;
 		$bestScore   = -1;
 		$bestSection = null;
+		$mainImgPos  = 0;
 
 		foreach ( $scan['imgs'] as $idx => $info ) {
-			if ( $info['in_header'] || $info['in_footer'] ) {
+			if ( $info['in_header'] || $info['in_footer'] || ! empty( $info['in_popup'] ) || ! empty( $info['in_hidden'] ) || ! empty( $info['in_resp_hidden'] ) ) {
 				continue;
 			}
 			// Do not pick images buried deep in below-the-fold sections (section >= 3).
@@ -521,7 +597,7 @@ final class Images {
 
 			$parsed = $info['parsed'];
 			$src    = trim( (string) ( $parsed['attrs']['src']['value'] ?? '' ) );
-			if ( '' === $src || 0 === stripos( $src, 'data:' ) || self::isTrackingOrHidden( $parsed, $src ) ) {
+			if ( '' === $src || 0 === stripos( $src, 'data:' ) || self::isTrackingOrHidden( $parsed, $src ) || self::hasSelfLcpExclusion( $parsed ) ) {
 				continue;
 			}
 
@@ -549,29 +625,48 @@ final class Images {
 				continue;
 			}
 
-			$score = 100;
+			$pos = $mainImgPos;
+			$mainImgPos++;
 
 			// Explicit developer/theme LCP hint wins immediately.
 			$explicit = isset( $parsed['attrs']['data-ec-lcp'] )
 				|| ( isset( $parsed['attrs']['fetchpriority']['value'] ) && 0 === strcasecmp( (string) $parsed['attrs']['fetchpriority']['value'], 'high' ) );
+
+			// On <section>-less pages, avoid letting deep bottom banners overtake evaluated early candidates.
+			if ( null === $info['section'] && ! $explicit && $pos >= 6 && $bestIdx >= 0 ) {
+				continue;
+			}
+
+			$score = 100;
 			if ( $explicit ) {
 				$score += 10000;
 			}
 
-			// Strongly favor first hero section & earlier DOM position.
+			// Strongly favor first hero section & earlier post-filter DOM position.
 			if ( 1 === $info['section'] ) {
 				$score += 300;
-			} elseif ( null === $info['section'] && $idx < 3 ) {
-				$score += 200;
+				$score -= $pos * 15;
+			} elseif ( null === $info['section'] ) {
+				if ( 0 === $pos ) {
+					$score += 450;
+				} elseif ( 1 === $pos ) {
+					$score += 300;
+				} elseif ( 2 === $pos ) {
+					$score += 150;
+				}
+				$score -= $pos * 60;
+			} else {
+				$score -= $pos * 15;
 			}
-			$score -= $idx * 15;
 
 			// Area bonus (capped so giant offscreen images don't beat explicit hero).
 			if ( $w > 0 && $h > 0 ) {
 				$score += min( 500, (int) ( ( $w * $h ) / 2000 ) );
 			}
 
-			if ( preg_match( '/(?:hero|banner|poster|lcp|featured|cover)/i', $cls . ' ' . $src ) ) {
+			if ( ( 1 === $info['section'] || ( null === $info['section'] && $pos < 4 ) )
+				&& preg_match( '/(?:hero|banner|poster|lcp|featured|cover)/i', $cls . ' ' . $src )
+			) {
 				$score += 150;
 			}
 
@@ -743,5 +838,95 @@ final class Images {
 		$w = isset( $parsed['attrs']['width']['value'] ) ? (int) $parsed['attrs']['width']['value'] : ( null !== $dims ? $dims['w'] : 0 );
 		$h = isset( $parsed['attrs']['height']['value'] ) ? (int) $parsed['attrs']['height']['value'] : ( null !== $dims ? $dims['h'] : 0 );
 		return $w > 0 && $h > 0 && $w <= 64 && $h <= 64;
+	}
+
+	private static function isPopupOpenTag( string $tag, string $openTag ): bool {
+		if ( 'dialog' === $tag ) {
+			return true;
+		}
+		if ( false === stripos( $openTag, 'popup' ) && false === stripos( $openTag, 'dialog' ) && false === stripos( $openTag, 'aria-modal' ) ) {
+			return false;
+		}
+		$elType = SafeScanner::getAttr( $openTag, 'data-elementor-type' );
+		if ( null !== $elType && 0 === strcasecmp( trim( $elType ), 'popup' ) ) {
+			return true;
+		}
+		$role = SafeScanner::getAttr( $openTag, 'role' );
+		if ( null !== $role ) {
+			$roleLow = strtolower( trim( $role ) );
+			if ( 'dialog' === $roleLow || 'alertdialog' === $roleLow ) {
+				return true;
+			}
+		}
+		$modal = SafeScanner::getAttr( $openTag, 'aria-modal' );
+		if ( null !== $modal && 0 === strcasecmp( trim( $modal ), 'true' ) ) {
+			return true;
+		}
+		$cls = (string) SafeScanner::getAttr( $openTag, 'class' );
+		return '' !== $cls && 1 === preg_match( '/(?:^|\s)(?:elementor-location-popup|elementor-popup-modal)(?:\s|$)/i', $cls );
+	}
+
+	private static function isHiddenAncestorOpenTag( string $openTag ): bool {
+		if ( false === stripos( $openTag, 'aria-hidden' )
+			&& false === stripos( $openTag, 'hidden' )
+			&& ( false === stripos( $openTag, 'display' ) || false === stripos( $openTag, 'none' ) )
+		) {
+			return false;
+		}
+		$ariaHidden = SafeScanner::getAttr( $openTag, 'aria-hidden' );
+		if ( null !== $ariaHidden && 0 === strcasecmp( trim( $ariaHidden ), 'true' ) ) {
+			return true;
+		}
+		if ( SafeScanner::hasAttr( $openTag, 'hidden' ) ) {
+			return true;
+		}
+		$style = (string) SafeScanner::getAttr( $openTag, 'style' );
+		return '' !== $style && 1 === preg_match( '/display\s*:\s*none/i', $style );
+	}
+
+	private static function isRespHiddenOpenTag( string $openTag ): bool {
+		if ( false === stripos( $openTag, 'elementor-hidden-' ) ) {
+			return false;
+		}
+		$cls = (string) SafeScanner::getAttr( $openTag, 'class' );
+		return '' !== $cls && 1 === preg_match( '/(?:^|\s)elementor-hidden-(?:widescreen|desktop|laptop|tablet_extra|tablet|mobile_extra|mobile)(?:\s|$)/i', $cls );
+	}
+
+	private static function isFragilePicContainerOpenTag( string $openTag ): bool {
+		if ( false === stripos( $openTag, 'wp-block-' )
+			&& false === stripos( $openTag, 'woocommerce-product-gallery__image' )
+			&& false === stripos( $openTag, 'swiper-slide' )
+			&& false === stripos( $openTag, 'slick-slide' )
+			&& false === stripos( $openTag, 'owl-item' )
+			&& false === stripos( $openTag, 'splide__slide' )
+		) {
+			return false;
+		}
+		$cls = (string) SafeScanner::getAttr( $openTag, 'class' );
+		return '' !== $cls && 1 === preg_match( '/(?:^|\s)(?:wp-block-cover|wp-block-media-text__media|woocommerce-product-gallery__image|swiper-slide|slick-slide|owl-item|splide__slide)(?:\s|$)/i', $cls );
+	}
+
+	private static function isImgAriaHidden( array $parsed ): bool {
+		return isset( $parsed['attrs']['aria-hidden']['value'] )
+			&& 0 === strcasecmp( trim( (string) $parsed['attrs']['aria-hidden']['value'] ), 'true' );
+	}
+
+	private static function hasSelfLcpExclusion( array $parsed ): bool {
+		if ( self::isImgAriaHidden( $parsed ) ) {
+			return true;
+		}
+		$cls = (string) ( $parsed['attrs']['class']['value'] ?? '' );
+		return '' !== $cls && 1 === preg_match( '/(?:^|\s)elementor-hidden-(?:widescreen|desktop|laptop|tablet_extra|tablet|mobile_extra|mobile)(?:\s|$)/i', $cls );
+	}
+
+	private static function hasPictureOptOut( array $parsed ): bool {
+		if ( isset( $parsed['attrs']['data-ec-no-picture'] )
+			|| isset( $parsed['attrs']['data-ec-keep'] )
+			|| isset( $parsed['attrs']['data-feathercache-keep'] )
+		) {
+			return true;
+		}
+		$cls = (string) ( $parsed['attrs']['class']['value'] ?? '' );
+		return '' !== $cls && false !== stripos( $cls, 'wp-block-cover__image-background' );
 	}
 }

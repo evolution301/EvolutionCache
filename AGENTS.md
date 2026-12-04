@@ -1,15 +1,16 @@
 # AGENTS.md — AI takeover guide for EvolutionCache / EvolutionCache AI 接管指南
 
 This file teaches AI agents (Codex, ZCode, Claude Code, WorkBuddy, Cursor, …) how to
-manage the **EvolutionCache** (v2.0) WordPress plugin safely. 本文指导 AI 代理管理 EvolutionCache v2.0 插件。
+manage the **EvolutionCache** (v2.1) WordPress plugin safely. 本文指导 AI 代理管理 EvolutionCache v2.1 插件。
 
 ---
 
 ## 1. What this plugin is / 插件简介
 
-EvolutionCache v2.0 is a lightweight full-page cache + dual-100 front-end optimizer built
-for modern AI-generated WordPress sites. All user-facing operations are available through
-two machine interfaces:
+EvolutionCache v2.1 is a lightweight full-page cache + dual-100 front-end optimizer built
+for universal WordPress sites (Elementor / Hello Elementor, Gutenberg / FSE, GeneratePress,
+Astra, Kadence, WooCommerce, TranslatePress / WPML / Polylang, and AI-built landing pages).
+All user-facing operations are available through two machine interfaces:
 
 | Interface | Best for | Auth |
 |---|---|---|
@@ -29,7 +30,8 @@ rotates the internal SWR revalidation HMAC secret).
 | `/flush` | POST | Hard purge all cached pages; optional JSON body `{"assets": true}` also clears generated `assets/` |
 | `/purge` | POST | Targeted URL purge `{"urls": ["/path/", ...], "soft": false}` (max 100 same-site URLs/paths; collapses `/page/N/`; `soft: true` triggers SWR refresh) |
 | `/warm` | POST | Queue resumable sitemap warm-up; optional JSON body `{"limit": 100, "reset": true}` (does NOT mutate saved `warmer_limit`) |
-| `/warmer` | GET | Live cursor-based warmer progress (`running`, `total`, `cursor`, `done`, `skipped`, `failed`) |
+| `/warmer` | GET | Live cursor-based warmer progress (`running`, `pending`, `has_remaining`, `total`, `cursor`, `done`, `skipped`, `failed`, `loopback_blocked`, `cron_health`) |
+| `/warmer/tick` | POST | Execute one bounded autonomous warmer slice (`{"budget": 6, "async": false, "clientWarmed": [...]}`) or drive client-assisted warming when loopback is blocked (also accepts HMAC-signed internal loopback headers) |
 | `/critical-css` | POST | Push Mode B precomputed Critical CSS for a path: `{"path": "/", "css": "...", "mobile": false}` (sanitized, capped 64KB, soft-purges path) |
 | `/settings` | GET | Current settings (read-only; `api_key` is masked, never returned in plaintext) |
 
@@ -103,7 +105,7 @@ includes/
   PurgeHooks.php          Per-request deduplicated shutdown smart/full invalidation
   ServerBridge.php        Hostinger/LiteSpeed X-LiteSpeed-* response-header synergy + WP purge actions
   Warmer.php              Cursor-resumable, SSRF-hardened, CDATA+hreflang multilingual async warmer
-  Rest.php                7 AI REST endpoints (/wp-json/evolutioncache/v1/*)
+  Rest.php                8 AI REST endpoints (/wp-json/evolutioncache/v1/* incl. POST /warmer/tick)
   Updater.php             Native WP GitHub Releases auto-updater (admin/cron/CLI only; zero frontend calls)
   Admin.php, Cli.php      4-tab Bento Admin UI (includes/Assets/admin.{css,js}) + toolbar dropdown + WP-CLI
   Assets/
@@ -126,8 +128,8 @@ includes/
     Sections.php          Safe below-fold <section> content-visibility:auto + anchor fix + optional Speculation Rules
     A11y.php              WCAG 2.5.3 decoded slug aria-labels, empty icon links, decorative SVG, rel=noopener
 tests/
-  run-tests.php           Phase A portable unit, pipeline & Admin UI harness (199 assertions, zero DB/web server)
-  serve-test.php          Phase B real-HTTP drop-in E2E verifier (23 assertions via ephemeral php -S)
+  run-tests.php           Phase A portable unit, pipeline & Admin UI harness (330+ assertions, zero DB/web server)
+  serve-test.php          Phase B real-HTTP drop-in E2E verifier (39 assertions via ephemeral php -S)
   wp-stubs.php            Minimal WP stubs for standalone PHP 7.4–8.4 testing
 ```
 

@@ -46,6 +46,10 @@ final class PurgeHooks {
 		add_action( 'upgrader_process_complete', array( __CLASS__, 'queueFullFlush' ) );
 		add_action( 'customize_save_after', array( __CLASS__, 'queueFullFlush' ) );
 
+		// Elementor CSS/data clear & editor save invalidation.
+		add_action( 'elementor/core/files/clear_cache', array( __CLASS__, 'queueFullFlush' ) );
+		add_action( 'elementor/editor/after_save', array( __CLASS__, 'onElementorSave' ), 10, 2 );
+
 		// WooCommerce: targeted product/stock invalidation ONLY (never nuke whole site on every order!).
 		add_action( 'woocommerce_update_product', array( __CLASS__, 'onProductChange' ), 10, 1 );
 		add_action( 'woocommerce_product_set_stock', array( __CLASS__, 'onProductChange' ), 10, 1 );
@@ -57,6 +61,10 @@ final class PurgeHooks {
 			return;
 		}
 		if ( ! isset( $post->post_type ) ) {
+			return;
+		}
+		if ( 'elementor_library' === $post->post_type ) {
+			self::queueFullFlush();
 			return;
 		}
 		$type = function_exists( 'get_post_type_object' ) ? get_post_type_object( $post->post_type ) : null;
@@ -71,6 +79,40 @@ final class PurgeHooks {
 
 		$urls = self::collectRelatedPostUrls( $post );
 		self::queueUrls( $urls );
+	}
+
+	/**
+	 * Elementor editor save: global templates/kits/popups (`elementor_library`)
+	 * trigger a full flush; published public posts/pages purge targeted URLs.
+	 *
+	 * @param int|string $postId
+	 * @param mixed      $editorData
+	 */
+	public static function onElementorSave( $postId, $editorData = array() ): void {
+		$id = (int) $postId;
+		if ( $id <= 0 || ! function_exists( 'get_post' ) ) {
+			return;
+		}
+		$post = get_post( $id );
+		if ( ! is_object( $post ) || ! isset( $post->post_type, $post->post_status ) ) {
+			return;
+		}
+		if ( 'publish' !== $post->post_status ) {
+			return;
+		}
+		if ( 'elementor_library' === $post->post_type ) {
+			self::queueFullFlush();
+			return;
+		}
+		$type = function_exists( 'get_post_type_object' ) ? get_post_type_object( $post->post_type ) : null;
+		if ( $type && empty( $type->public ) ) {
+			return;
+		}
+		if ( self::isFullMode() ) {
+			self::queueFullFlush();
+			return;
+		}
+		self::queueUrls( self::collectRelatedPostUrls( $post ) );
 	}
 
 	/**
@@ -248,7 +290,7 @@ final class PurgeHooks {
 		self::$pendingUrls = array();
 
 		if ( $full ) {
-			CacheStore::flush( false );
+			CacheStore::flush( false, ! defined( 'WP_UNINSTALL_PLUGIN' ) );
 			return;
 		}
 
@@ -260,6 +302,7 @@ final class PurgeHooks {
 					$abs[] = self::pathToHomeUrl( $p );
 				}
 				Warmer::enqueuePriority( $abs );
+				Warmer::requestWarm( 0, false );
 			}
 		}
 	}
@@ -362,20 +405,20 @@ final class PurgeHooks {
 	 * @return string[]
 	 */
 	private static function homeUrls(): array {
-		$urls = array( home_url( '/' ) );
+		$urls = array( Dropin::canonicalHomeUrl( '/' ) );
 		foreach ( Dropin::detectLangPrefixes() as $slug ) {
-			$urls[] = home_url( '/' . $slug . '/' );
+			$urls[] = Dropin::canonicalHomeUrl( '/' . $slug . '/' );
 		}
 		return $urls;
 	}
 
 	/**
 	 * Strip WordPress subdirectory base path (if any) from a full URL path so
-	 * home_url() never produces doubled `/subdir/subdir/...` URLs.
+	 * canonicalHomeUrl() never produces doubled `/subdir/subdir/...` URLs.
 	 */
 	private static function stripHomeBasePath( string $absPath ): string {
 		$absPath  = '' !== $absPath ? $absPath : '/';
-		$homeBase = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+		$homeBase = Dropin::homeBase();
 		if ( '' !== $homeBase ) {
 			if ( $absPath === $homeBase ) {
 				return '/';
@@ -393,7 +436,7 @@ final class PurgeHooks {
 	 * back into a canonical absolute site URL without doubling the subdirectory.
 	 */
 	private static function pathToHomeUrl( string $absPath ): string {
-		return home_url( self::stripHomeBasePath( $absPath ) );
+		return Dropin::canonicalHomeUrl( $absPath );
 	}
 
 	/**
@@ -415,7 +458,7 @@ final class PurgeHooks {
 				continue;
 			}
 			foreach ( $prefixes as $slug ) {
-				$out[] = home_url( '/' . $slug . ( '/' === $relPath ? '/' : $relPath ) );
+				$out[] = Dropin::canonicalHomeUrl( '/' . $slug . ( '/' === $relPath ? '/' : $relPath ) );
 			}
 		}
 		return array_values( array_unique( $out ) );

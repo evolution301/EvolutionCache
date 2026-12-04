@@ -56,6 +56,17 @@ final class SafeScanner {
 	);
 
 	/**
+	 * HTML5 raw-text / RCDATA tags whose contents cannot contain HTML elements,
+	 * HTML comments, or CDATA delimiters outside their own closing tag.
+	 */
+	const RAWTEXT_TAGS = array(
+		'script'   => true,
+		'style'    => true,
+		'textarea' => true,
+		'title'    => true,
+	);
+
+	/**
 	 * Shield HTML comments, CDATA sections, and specified tag blocks behind
 	 * binary sentinels so downstream scans cannot touch their contents.
 	 *
@@ -90,30 +101,34 @@ final class SafeScanner {
 			}
 
 			// HTML comment <!-- ... -->
-			if ( $shieldComments && 0 === substr_compare( $html, '<!--', $lt, 4 ) ) {
+			if ( $lt + 4 <= $len && 0 === substr_compare( $html, '<!--', $lt, 4 ) ) {
 				$end = strpos( $html, '-->', $lt + 4 );
 				$end = ( false === $end ) ? $len : ( $end + 3 );
 
-				$out .= substr( $html, $copy, $lt - $copy );
-				$key  = "\x02ECV" . $idx++ . "\x02";
-				$vault[ $key ] = substr( $html, $lt, $end - $lt );
-				$out .= $key;
-				$pos  = $end;
-				$copy = $end;
+				if ( $shieldComments ) {
+					$out .= substr( $html, $copy, $lt - $copy );
+					$key  = "\x02ECV" . $idx++ . "\x02";
+					$vault[ $key ] = substr( $html, $lt, $end - $lt );
+					$out .= $key;
+					$copy = $end;
+				}
+				$pos = $end;
 				continue;
 			}
 
 			// CDATA <![CDATA[ ... ]]>
-			if ( $shieldComments && 0 === substr_compare( $html, '<![CDATA[', $lt, 9 ) ) {
+			if ( $lt + 9 <= $len && 0 === substr_compare( $html, '<![CDATA[', $lt, 9 ) ) {
 				$end = strpos( $html, ']]>', $lt + 9 );
 				$end = ( false === $end ) ? $len : ( $end + 3 );
 
-				$out .= substr( $html, $copy, $lt - $copy );
-				$key  = "\x02ECV" . $idx++ . "\x02";
-				$vault[ $key ] = substr( $html, $lt, $end - $lt );
-				$out .= $key;
-				$pos  = $end;
-				$copy = $end;
+				if ( $shieldComments ) {
+					$out .= substr( $html, $copy, $lt - $copy );
+					$key  = "\x02ECV" . $idx++ . "\x02";
+					$vault[ $key ] = substr( $html, $lt, $end - $lt );
+					$out .= $key;
+					$copy = $end;
+				}
+				$pos = $end;
 				continue;
 			}
 
@@ -143,15 +158,18 @@ final class SafeScanner {
 			}
 
 			$tagName = strtolower( substr( $html, $nameStart, $nameEnd - $nameStart ) );
-			if ( ! isset( $tagSet[ $tagName ] ) ) {
-				$openEnd = self::findTagEnd( $html, $nameEnd, $len );
-				$pos     = ( false === $openEnd ) ? $len : ( $openEnd + 1 );
-				continue;
-			}
-
 			$openEnd = self::findTagEnd( $html, $nameEnd, $len );
 			if ( false === $openEnd ) {
 				break;
+			}
+
+			if ( ! isset( $tagSet[ $tagName ] ) ) {
+				if ( isset( self::RAWTEXT_TAGS[ $tagName ] ) && ! self::isSelfClosingTag( $html, $lt, $openEnd ) ) {
+					$pos = self::findClosingTagEnd( $html, $tagName, $openEnd + 1, $len, false );
+				} else {
+					$pos = $openEnd + 1;
+				}
+				continue;
 			}
 
 			// Check for self-closing tag (e.g. <svg ... />).
@@ -240,14 +258,20 @@ final class SafeScanner {
 		string $tagName,
 		int $searchFrom,
 		int $len = -1,
-		bool $nestable = false
+		bool $nestable = false,
+		bool &$foundClose = false,
+		int &$closeStartOut = -1
 	): int {
 		if ( $len < 0 ) {
 			$len = strlen( $html );
 		}
-		$tagLen = strlen( $tagName );
-		$depth  = 1;
-		$pos    = $searchFrom;
+		$foundClose    = false;
+		$closeStartOut = $len;
+		$tagLow        = strtolower( $tagName );
+		$tagLen        = strlen( $tagLow );
+		$isRawTarget   = isset( self::RAWTEXT_TAGS[ $tagLow ] );
+		$depth         = 1;
+		$pos           = $searchFrom;
 
 		while ( $pos < $len ) {
 			$lt = strpos( $html, '<', $pos );
@@ -255,24 +279,33 @@ final class SafeScanner {
 				return $len;
 			}
 
-			// Skip HTML comments inside nestable non-rawtext blocks.
-			if ( $nestable && 0 === substr_compare( $html, '<!--', $lt, 4 ) ) {
-				$cEnd = strpos( $html, '-->', $lt + 4 );
-				$pos  = ( false === $cEnd ) ? $len : ( $cEnd + 3 );
-				continue;
+			// Inside non-rawtext blocks, comments, CDATA, and rawtext elements cannot close the outer tag.
+			if ( ! $isRawTarget ) {
+				if ( $lt + 4 <= $len && 0 === substr_compare( $html, '<!--', $lt, 4 ) ) {
+					$cEnd = strpos( $html, '-->', $lt + 4 );
+					$pos  = ( false === $cEnd ) ? $len : ( $cEnd + 3 );
+					continue;
+				}
+				if ( $lt + 9 <= $len && 0 === substr_compare( $html, '<![CDATA[', $lt, 9 ) ) {
+					$cEnd = strpos( $html, ']]>', $lt + 9 );
+					$pos  = ( false === $cEnd ) ? $len : ( $cEnd + 3 );
+					continue;
+				}
 			}
 
 			$next = $html[ $lt + 1 ];
 			if ( '/' === $next ) {
 				$afterPos = $lt + 2 + $tagLen;
 				if ( $afterPos <= $len
-					&& 0 === substr_compare( $html, $tagName, $lt + 2, $tagLen, true )
+					&& 0 === substr_compare( $html, $tagLow, $lt + 2, $tagLen, true )
 					&& ( $afterPos === $len || '>' === $html[ $afterPos ] || ctype_space( $html[ $afterPos ] ) )
 				) {
-					$gt = strpos( $html, '>', $afterPos );
+					$gt  = strpos( $html, '>', $afterPos );
 					$end = ( false === $gt ) ? $len : ( $gt + 1 );
 					$depth--;
 					if ( $depth <= 0 ) {
+						$foundClose    = true;
+						$closeStartOut = $lt;
 						return $end;
 					}
 					$pos = $end;
@@ -282,21 +315,38 @@ final class SafeScanner {
 				continue;
 			}
 
-			if ( $nestable && ctype_alpha( $next ) ) {
-				$afterPos = $lt + 1 + $tagLen;
-				if ( $afterPos < $len
-					&& 0 === substr_compare( $html, $tagName, $lt + 1, $tagLen, true )
-					&& ( '>' === $html[ $afterPos ] || '/' === $html[ $afterPos ] || ctype_space( $html[ $afterPos ] ) )
-				) {
-					$gt = self::findTagEnd( $html, $afterPos, $len );
-					if ( false === $gt ) {
-						return $len;
+			if ( ! $isRawTarget && ctype_alpha( $next ) ) {
+				$nameStart = $lt + 1;
+				$nameEnd   = $nameStart + 1;
+				while ( $nameEnd < $len && ( ctype_alnum( $html[ $nameEnd ] ) || '-' === $html[ $nameEnd ] ) ) {
+					$nameEnd++;
+				}
+				if ( $nameEnd < $len ) {
+					$after = $html[ $nameEnd ];
+					if ( '>' === $after || '/' === $after || ctype_space( $after ) ) {
+						$innerTag = strtolower( substr( $html, $nameStart, $nameEnd - $nameStart ) );
+						if ( isset( self::RAWTEXT_TAGS[ $innerTag ] ) ) {
+							$gt = self::findTagEnd( $html, $nameEnd, $len );
+							if ( false === $gt ) {
+								return $len;
+							}
+							$pos = self::isSelfClosingTag( $html, $lt, $gt )
+								? ( $gt + 1 )
+								: self::findClosingTagEnd( $html, $innerTag, $gt + 1, $len, false );
+							continue;
+						}
+						if ( $nestable && $innerTag === $tagLow ) {
+							$gt = self::findTagEnd( $html, $nameEnd, $len );
+							if ( false === $gt ) {
+								return $len;
+							}
+							if ( ! self::isSelfClosingTag( $html, $lt, $gt ) ) {
+								$depth++;
+							}
+							$pos = $gt + 1;
+							continue;
+						}
 					}
-					if ( ! self::isSelfClosingTag( $html, $lt, $gt ) ) {
-						$depth++;
-					}
-					$pos = $gt + 1;
-					continue;
 				}
 			}
 
@@ -569,7 +619,11 @@ final class SafeScanner {
 				}
 			}
 
-			$pos = $gt + 1;
+			if ( isset( self::RAWTEXT_TAGS[ $tagName ] ) && ! self::isSelfClosingTag( $work, $lt, $gt ) ) {
+				$pos = self::findClosingTagEnd( $work, $tagName, $gt + 1, $len, false );
+			} else {
+				$pos = $gt + 1;
+			}
 		}
 
 		if ( $copy < $len ) {
@@ -644,7 +698,11 @@ final class SafeScanner {
 			}
 
 			if ( $found !== $target ) {
-				$pos = $gt + 1;
+				if ( isset( self::RAWTEXT_TAGS[ $found ] ) && ! self::isSelfClosingTag( $work, $lt, $gt ) ) {
+					$pos = self::findClosingTagEnd( $work, $found, $gt + 1, $len, false );
+				} else {
+					$pos = $gt + 1;
+				}
 				continue;
 			}
 
@@ -658,12 +716,19 @@ final class SafeScanner {
 			$openTag  = substr( $work, $lt, $gt - $lt + 1 );
 
 			// Locate the start of the closing tag at the tail of $full.
+			$openLen    = strlen( $openTag );
 			$closeStart = strripos( $full, '</' . $target );
-			if ( false === $closeStart ) {
+			if ( false === $closeStart || $closeStart < $openLen ) {
 				$pos = $blockEnd;
 				continue;
 			}
-			$inner = substr( $full, strlen( $openTag ), $closeStart - strlen( $openTag ) );
+			$fullLen    = strlen( $full );
+			$afterClose = $closeStart + 2 + strlen( $target );
+			if ( $afterClose < $fullLen && '>' !== $full[ $afterClose ] && ! ctype_space( $full[ $afterClose ] ) ) {
+				$pos = $blockEnd;
+				continue;
+			}
+			$inner = substr( $full, $openLen, $closeStart - $openLen );
 
 			$replacement = $callback( $openTag, $inner, $full );
 			if ( is_string( $replacement ) && $replacement !== $full ) {
@@ -755,8 +820,13 @@ final class SafeScanner {
 			if ( false === $lt ) {
 				return null;
 			}
-			if ( 0 === substr_compare( $html, '<!--', $lt, 4 ) ) {
+			if ( $lt + 4 <= $len && 0 === substr_compare( $html, '<!--', $lt, 4 ) ) {
 				$cEnd = strpos( $html, '-->', $lt + 4 );
+				$pos  = ( false === $cEnd ) ? $len : ( $cEnd + 3 );
+				continue;
+			}
+			if ( $lt + 9 <= $len && 0 === substr_compare( $html, '<![CDATA[', $lt, 9 ) ) {
+				$cEnd = strpos( $html, ']]>', $lt + 9 );
 				$pos  = ( false === $cEnd ) ? $len : ( $cEnd + 3 );
 				continue;
 			}
@@ -769,6 +839,13 @@ final class SafeScanner {
 			while ( $nameEnd < $len && ( ctype_alnum( $html[ $nameEnd ] ) || '-' === $html[ $nameEnd ] ) ) {
 				$nameEnd++;
 			}
+			if ( $nameEnd < $len ) {
+				$after = $html[ $nameEnd ];
+				if ( '>' !== $after && '/' !== $after && ! ctype_space( $after ) ) {
+					$pos = $nameEnd;
+					continue;
+				}
+			}
 			$gt = self::findTagEnd( $html, $nameEnd, $len );
 			if ( false === $gt ) {
 				return null;
@@ -776,14 +853,15 @@ final class SafeScanner {
 
 			$found = strtolower( substr( $html, $nameStart, $nameEnd - $nameStart ) );
 			if ( $found === $target ) {
-				$closeEnd   = self::findClosingTagEnd( $html, $target, $gt + 1, $len, false );
-				$closeStart = strripos( substr( $html, $gt + 1, $closeEnd - $gt - 1 ), '</' . $target );
-				$closePos   = ( false === $closeStart ) ? $closeEnd : ( $gt + 1 + $closeStart );
+				$foundClose = false;
+				$closeStart = $len;
+				$closeEnd   = self::findClosingTagEnd( $html, $target, $gt + 1, $len, false, $foundClose, $closeStart );
+				$closePos   = $foundClose ? $closeStart : $closeEnd;
 				return array( $lt, $gt + 1, $closePos, $closeEnd );
 			}
 
 			// Skip raw-text blocks while searching for <head> / <body>.
-			if ( 'script' === $found || 'style' === $found ) {
+			if ( isset( self::RAWTEXT_TAGS[ $found ] ) && ! self::isSelfClosingTag( $html, $lt, $gt ) ) {
 				$pos = self::findClosingTagEnd( $html, $found, $gt + 1, $len, false );
 			} else {
 				$pos = $gt + 1;

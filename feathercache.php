@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       EvolutionCache
  * Description:       面向现代 AI 建站 WordPress 的轻量级整页缓存与双 100 前端加速引擎（纯体分离 Brotli/Gzip + SWR + LiteSpeed 联动 + CSS/JS/LCP/字体/Section 优化）。Fail-open 设计，零第三方依赖、零外网请求、零遥测。
- * Version:           2.0.1
+ * Version:           2.1.0
  * Update URI:        https://github.com/evolution301/EvolutionCache
  * Requires at least: 5.8
  * Requires PHP:      7.4
@@ -16,7 +16,7 @@ namespace FeatherCache;
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'FEATHERCACHE_VERSION', '2.0.1' );
+define( 'FEATHERCACHE_VERSION', '2.1.0' );
 define( 'FEATHERCACHE_FILE', __FILE__ );
 define( 'FEATHERCACHE_DIR', __DIR__ . '/' );
 define( 'FEATHERCACHE_CACHE_DIR', WP_CONTENT_DIR . '/cache/feathercache/' );
@@ -153,6 +153,9 @@ final class Plugin {
 			add_action( 'admin_init', array( __CLASS__, 'upgrade' ) );
 			add_action( 'admin_init', array( Dropin::class, 'ensureRuntime' ) );
 			add_action( 'admin_init', array( __CLASS__, 'ensureCronGuard' ) );
+			add_action( 'update_option_trp_settings', array( Dropin::class, 'writeConfig' ) );
+			add_action( 'update_option_icl_sitepress_settings', array( Dropin::class, 'writeConfig' ) );
+			add_action( 'update_option_polylang', array( Dropin::class, 'writeConfig' ) );
 		}
 
 		// Native GitHub Releases updater (admin / WP-Cron / WP-CLI ONLY; zero frontend overhead).
@@ -164,9 +167,16 @@ final class Plugin {
 		// Cron guard handlers.
 		add_action( 'feathercache_config_guard', array( Dropin::class, 'ensureRuntime' ) );
 		add_action( 'feathercache_config_guard', array( CacheStore::class, 'gc' ) );
+		add_action( 'feathercache_config_guard', array( Warmer::class, 'recordCronHeartbeat' ) );
+
+		// Zero-TTFB post-response warmer slice after output buffer flush & PurgeHooks::dispatchShutdown().
+		add_action( 'shutdown', array( Warmer::class, 'maybeRunPostResponseTick' ), 999 );
 	}
 
 	public static function ensureCronGuard(): void {
+		if ( ! get_option( 'feathercache_activated_at', 0 ) ) {
+			update_option( 'feathercache_activated_at', time(), false );
+		}
 		if ( function_exists( 'wp_next_scheduled' ) && ! wp_next_scheduled( 'feathercache_config_guard' ) ) {
 			wp_schedule_event( time() + 600, 'hourly', 'feathercache_config_guard' );
 		}
@@ -196,7 +206,7 @@ final class Plugin {
 		}
 		Dropin::remove();
 		Dropin::removeWpCache();
-		CacheStore::flush( false );
+		CacheStore::flush( false, false );
 		delete_transient( 'feathercache_install_error' );
 		delete_transient( 'feathercache_install_backoff' );
 	}
@@ -258,6 +268,17 @@ final class Plugin {
 			Dropin::writeConfig();
 		}
 
+		if ( ! is_string( $stored ) || version_compare( $stored, '2.1.0', '<' ) ) {
+			Dropin::install();
+			Dropin::writeConfig();
+			CacheStore::flush( false );
+			Warmer::syncSchedule();
+			self::ensureCronGuard();
+		}
+
+		if ( ! get_option( 'feathercache_activated_at', 0 ) ) {
+			update_option( 'feathercache_activated_at', time(), false );
+		}
 		update_option( 'feathercache_version', FEATHERCACHE_VERSION, false );
 	}
 }

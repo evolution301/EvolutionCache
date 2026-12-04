@@ -132,10 +132,11 @@ final class FontMetrics {
 		}
 
 		$out = preg_replace_callback(
-			'/(font-family\s*:\s*)([^;}]+)/i',
+			'/(^|[;{\s]|\*\/)(font-family\s*:\s*)([^;}]+)/i',
 			function ( $m ) use ( $map ) {
-				$prefix = $m[1];
-				$value  = $m[2];
+				$lead   = $m[1];
+				$prefix = $m[2];
+				$value  = $m[3];
 
 				// Never modify font-family inside @font-face (which only has a single family name).
 				if ( false === strpos( $value, ',' ) ) {
@@ -158,7 +159,7 @@ final class FontMetrics {
 					}
 				}
 
-				return $changed ? ( $prefix . implode( ',', $rebuilt ) ) : $m[0];
+				return $changed ? ( $lead . $prefix . implode( ',', $rebuilt ) ) : $m[0];
 			},
 			$css
 		);

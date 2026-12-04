@@ -4,7 +4,7 @@ Tags: performance, cache, pagespeed, brotli, lcp, core-web-vitals
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.0.1
+Stable tag: 2.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -12,7 +12,7 @@ License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
 == Description ==
 
-EvolutionCache v2.0 专为现代 AI 建站 WordPress（GeneratePress、多 section 落地页、大段内联样式、TranslatePress 多语种含 RTL、WooCommerce、Meta/Google 广告落地页）设计。只在缓存未命中时做一次 HTML5 安全优化，命中时通过单文件自包含 `advanced-cache.php` 在 WordPress 启动前零双倍 IO 直出 Brotli/Gzip 静态页。
+EvolutionCache v2.1 面向全生态 WordPress 网站（Elementor / Hello Elementor、Gutenberg / FSE、GeneratePress、Astra、Kadence、WooCommerce、TranslatePress / WPML / Polylang 多语种含 RTL 与子目录安装，以及现代 AI 建站落地页）。只在缓存未命中时做一次 HTML5 安全优化，命中时通过单文件自包含 `advanced-cache.php` 在 WordPress 启动前零双倍 IO 直出 Brotli/Gzip 静态页。
 
 核心特性（45 项精细配置与独立开关，默认开箱即双 100 最优）：
 
@@ -24,7 +24,7 @@ EvolutionCache v2.0 专为现代 AI 建站 WordPress（GeneratePress、多 secti
 * JS 懒执行引擎：原位 `type="text/ec-delay"`、默认 12000ms 超时（`0`=纯交互）、按序执行 + `DOMContentLoaded`/`load`/首次点击重放、排除外链降级 `defer` 并保护 `*-js-extra`
 * 图片 / LCP / 嵌入：智能 LCP 跳过 Logo 与国旗、纠正 WP 误加 `loading="lazy"`、Slot 1 `imagesrcset` 预加载、纠偏错写 `sizes`、本地位图与 SVG `viewBox` 自动补宽高锁死 CLS=0、异步多断点 AVIF/WebP 队列、YouTube/Vimeo Facade + 视频延迟挂载
 * 字体 / Section / A11y：按需 `preconnect`（带 `crossorigin`）、按 `<html lang>` 剥离跨语种字体 preload、Top-50 静态 Metric Override Fallback、首屏外 `<section>` `content-visibility: auto`、WCAG 2.5.3 无障碍链接标签
-* AI 一等公民：7 个 REST 端点（`X-EvolutionCache-Key` 密钥头或应用密码）+ WP-CLI（`wp evolutioncache status|flush|purge|warm|config`）
+* AI 一等公民：8 个 REST 端点（含 `POST /warmer/tick`，支持 `X-EvolutionCache-Key` 密钥头或应用密码）+ WP-CLI（`wp evolutioncache status|flush|purge|warm|config|check-update`）
 
 == Installation ==
 
@@ -32,6 +32,15 @@ EvolutionCache v2.0 专为现代 AI 建站 WordPress（GeneratePress、多 secti
 2. 无需额外配置即可生效；后台左侧菜单 "EvolutionCache" 可查看状态、获取 AI 接管密钥或展开高级设置。
 
 == Changelog ==
+
+= 2.1.0 =
+* 全生态 WordPress 通用兼容升级：深度兼容 Elementor / Hello Elementor（`elementor/editor/after_save` 与 `clear_cache` 精准/全站失效、`post-*.css` 防 FOUC、`elementor-hidden-*` 全断点响应式隐藏跳过 LCP、`frontend/element_handler_ready` 首次点击重放）、Gutenberg / FSE、Astra、Kadence、WooCommerce 图库容器与 WPML / Polylang / TranslatePress 多语种及子目录安装
+* 零首点卡顿的轻量交互脚本自动 `defer`：TranslatePress v3 可点击语言切换器、Hello Elementor / 常见主题导航等无 jQuery/Elementor 依赖的轻量外链（含 WP 6.3+ 原生 `defer` 策略）自动保持 `defer` 并配对保护 `*-js-extra`；ES Module 支持 `modulepreload` 与动态 `import()` / `import.meta`
+* 多通道自驱缓存预热器：新增 `POST /evolutioncache/v1/warmer/tick`、FastCGI/LiteSpeed 响应后零 TTFB 切片、HMAC 签名环回自驱与指数退避/冷却（15m→1h→6h）、环回受阻或 `cli-server` 时后台浏览器自动接力、WP-Cron 健康提示与 DB 文章兜底发现
+* 关键稳定性修复：修复重试后插队导致的预热计数死循环、环回封锁永久锁死与关停磁盘抖动、多语种 `home_url()` 滤镜污染与子目录双前缀、`@media` 包装 `@import` 失效、以及同步 `/warmer/tick` 关停重复执行
+
+= 2.0.1 =
+* 新增原生 GitHub Releases 自动更新通道（`includes/Updater.php`）与 CI 自动发包工作流（`.github/workflows/release.yml`），零前端外联、零遥测，支持 WordPress 原生自动更新开关与后台一键检查更新
 
 = 2.0.0 =
 * 重大升级：纯体分离 Brotli/Gzip 缓存 + SWR 后台静默重建 + Hostinger LiteSpeed 原生 Tag/Purge 联动 + 零 SQL 精准 URL 失效 + 断点游标多语种预热 + 2026 广告参数归一化

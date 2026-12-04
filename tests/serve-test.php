@@ -15,11 +15,21 @@
 
 // phpcs:ignoreFile
 
+define( 'ABSPATH', dirname( __DIR__ ) . '/tests/tmp/serve-wp/' );
+define( 'WP_CONTENT_DIR', dirname( __DIR__ ) . '/tests/tmp/serve-wp/wp-content' );
+
 require __DIR__ . '/wp-stubs.php';
 
 define( 'FEATHERCACHE_CACHE_DIR', WP_CONTENT_DIR . '/cache/feathercache/' );
 define( 'FEATHERCACHE_DIR', dirname( __DIR__ ) . '/' );
-define( 'FEATHERCACHE_VERSION', '2.0.0' );
+
+// Dynamically parse FEATHERCACHE_VERSION from feathercache.php so serve tests never drift.
+$__serveMainSrc = (string) file_get_contents( FEATHERCACHE_DIR . 'feathercache.php' );
+$__serveVer     = '2.1.0';
+if ( preg_match( "/define\(\s*'FEATHERCACHE_VERSION',\s*'([^']+)'\s*\)/", $__serveMainSrc, $__svm ) ) {
+	$__serveVer = $__svm[1];
+}
+define( 'FEATHERCACHE_VERSION', $__serveVer );
 
 require FEATHERCACHE_DIR . 'includes/KeyNormalizer.php';
 require FEATHERCACHE_DIR . 'includes/Options.php';
@@ -122,8 +132,8 @@ $oldMeta             = json_decode( (string) file_get_contents( $oldMetaPath ), 
 $oldMeta['g']        = (int) $oldMeta['g'] - 1;
 file_put_contents( $oldMetaPath, json_encode( $oldMeta ) );
 
-// Write minimal router script inside tests/tmp/ that loads the REAL installed drop-in.
-$routerPath = __DIR__ . '/tmp/serve-router.php';
+// Write minimal router script inside isolated tests/tmp/serve-wp/ that loads the REAL installed drop-in.
+$routerPath = ABSPATH . 'serve-router.php';
 $routerCode = "<?php\n"
 	. "define( 'ABSPATH', " . var_export( ABSPATH, true ) . " );\n"
 	. "define( 'WP_CONTENT_DIR', " . var_export( WP_CONTENT_DIR, true ) . " );\n"
@@ -298,6 +308,192 @@ $rMob = fc_http_req( $port, 'GET', '/', array( 'Accept-Encoding' => 'identity', 
 $mobVary = fc_hdr( $rMob, 'vary' );
 check_serve( 'serve: mobile_cache=1 serves mobile view (HIT (m))', 200 === $rMob['status'] && '<html><body>MOBILE_HOME_VIEW</body></html>' === $rMob['body'] && 'HIT (m)' === fc_hdr( $rMob, 'x-feathercache' ) );
 check_serve( 'serve: mobile_cache=1 combines Vary (Accept-Encoding + User-Agent)', false !== strpos( $mobVary, 'Accept-Encoding' ) && false !== strpos( $mobVary, 'User-Agent' ) );
+
+// --- Scenario I: M1 Elementor / Builder / Customizer exclusions & non-false-positive ---
+$GLOBALS['__options']['feathercache_settings'] = $sett;
+\FeatherCache\Dropin::writeConfig();
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/elementor_library/header-tpl/', '<html><body>TPL_SHOULD_NOT_HIT</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/elementor_library/header-tpl/' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/?p=99&post_type=elementor_library', '<html><body>EL_LIB_SHOULD_NOT_HIT</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/?p=99&post_type=product', '<html><body>PRODUCT_QUERY_OK</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/guides/my-wp-admin-tutorial/', '<html><body>TUTORIAL_OK</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/guides/my-wp-admin-tutorial/' ) );
+
+$m1ServeExcl = array(
+	'/?elementor-preview=123',
+	'/?elementor%2Dpreview=1',
+	'/?%65lementor-preview=1',
+	'/?fl_builder',
+	'/?et_fb=1',
+	'/?bricks=run',
+	'/?vc_editable=true',
+	'/?preview_id=5&preview_nonce=abc',
+	'/?customize_theme=hello&customize_messenger_channel=preview-0',
+	'/?wp_scrape_key=xyz',
+	'/?wc-ajax=get_refreshed_fragments',
+	'/?post_type=elementor_library&p=10',
+	'/?post_type=elementor%5Flibrary&p=99',
+	'/?post_type%5B%5D=elementor%5Flibrary&p=99',
+	'/?action=elementor',
+	'/?action=elementor_ajax',
+	'/?action=elementor%5Fajax',
+	'/elementor_library/header-tpl/',
+);
+$m1AllServeMiss = true;
+foreach ( $m1ServeExcl as $m1Path ) {
+	$res = fc_http_req( $port, 'GET', $m1Path, array( 'Accept-Encoding' => 'identity' ) );
+	if ( 'FC-MISS' !== $res['body'] ) {
+		$m1AllServeMiss = false;
+	}
+}
+check_serve( 'serve/m1: builder/customizer/wc-ajax/elementor_library & percent-encoded requests bypass cache (FC-MISS)', $m1AllServeMiss );
+$rProdQ = fc_http_req( $port, 'GET', '/?post_type=product&p=99', array( 'Accept-Encoding' => 'identity' ) );
+check_serve( 'serve/m1: whitelisted ?post_type=product&p=99 stays cacheable (HIT (d))', 200 === $rProdQ['status'] && '<html><body>PRODUCT_QUERY_OK</body></html>' === $rProdQ['body'] && 'HIT (d)' === fc_hdr( $rProdQ, 'x-feathercache' ) );
+$rTut = fc_http_req( $port, 'GET', '/guides/my-wp-admin-tutorial/', array( 'Accept-Encoding' => 'identity' ) );
+check_serve( 'serve/m1: /guides/my-wp-admin-tutorial/ stays cacheable (HIT (d))', 200 === $rTut['status'] && '<html><body>TUTORIAL_OK</body></html>' === $rTut['body'] && 'HIT (d)' === fc_hdr( $rTut, 'x-feathercache' ) );
+
+// --- Scenario J: M1 Subdirectory WP install (home_base=/subblog) + WPML/TRP + ALD ---
+$GLOBALS['__home_base'] = 'http://127.0.0.1/subblog';
+$GLOBALS['__options']['trp_settings'] = array(
+	'default-language'                     => 'en_US',
+	'add-subdirectory-to-default-language' => 'no',
+	'url-slugs'                            => array( 'en_US' => 'en', 'ar' => 'ar' ),
+);
+$GLOBALS['__options']['icl_sitepress_settings'] = array(
+	'language_negotiation_type' => 1,
+	'default_language'          => 'en',
+	'active_languages'          => array( 'en', 'fr' ),
+	'urls'                      => array( 'directory_for_default_language' => 0 ),
+);
+$GLOBALS['__options']['trp_ald_settings'] = array( 'detection-method' => 'browser-and-ip' );
+\FeatherCache\Dropin::writeConfig();
+
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/subblog/', '<html><body>SUBBLOG_HOME</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/subblog/' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/subblog/|trp:en_us', '<html><body>SUBBLOG_EN_COOKIE</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/subblog/', 'trp_cookie' => true ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/subblog/ar/', '<html><body>SUBBLOG_AR</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/subblog/ar/' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/subblog/fr/page/', '<html><body>SUBBLOG_FR_PAGE</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/subblog/fr/page/' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/subblog/wp-login.php', '<html><body>TRAP_LOGIN</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/subblog/wp-login.php' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/subblog/wp-admin/', '<html><body>TRAP_ADMIN</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/subblog/wp-admin/' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/subblog/wp-json/wp/v2/posts', '<html><body>TRAP_REST</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/subblog/wp-json/wp/v2/posts' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/subblog/guides/my-wp-admin-tutorial/', '<html><body>SUBBLOG_TUTORIAL</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/subblog/guides/my-wp-admin-tutorial/' ) );
+
+$rSubLogin = fc_http_req( $port, 'GET', '/subblog/wp-login.php', array( 'Accept-Encoding' => 'identity' ) );
+$rSubAdmin = fc_http_req( $port, 'GET', '/subblog/wp-admin/', array( 'Accept-Encoding' => 'identity' ) );
+$rSubRest  = fc_http_req( $port, 'GET', '/subblog/wp-json/wp/v2/posts', array( 'Accept-Encoding' => 'identity' ) );
+check_serve( 'serve/m1: subdirectory /subblog/wp-login.php, /subblog/wp-admin/, /subblog/wp-json/... bypass cache', 'FC-MISS' === $rSubLogin['body'] && 'FC-MISS' === $rSubAdmin['body'] && 'FC-MISS' === $rSubRest['body'] );
+
+$rSubTut = fc_http_req( $port, 'GET', '/subblog/guides/my-wp-admin-tutorial/', array( 'Accept-Encoding' => 'identity' ) );
+check_serve( 'serve/m1: subdirectory /subblog/guides/my-wp-admin-tutorial/ hits cache', 200 === $rSubTut['status'] && '<html><body>SUBBLOG_TUTORIAL</body></html>' === $rSubTut['body'] && 'HIT (d)' === fc_hdr( $rSubTut, 'x-feathercache' ) );
+
+$rSubAld = fc_http_req( $port, 'GET', '/subblog/', array( 'Accept-Encoding' => 'identity', 'Accept-Language' => 'ar' ) );
+check_serve( 'serve/m1: subdirectory /subblog/ ALD with Accept-Language bypasses when no trp_language cookie', 'FC-MISS' === $rSubAld['body'] );
+
+$rSubHome = fc_http_req( $port, 'GET', '/subblog/', array( 'Accept-Encoding' => 'identity' ) );
+check_serve( 'serve/m1: subdirectory /subblog/ without Accept-Language serves cached SUBBLOG_HOME', 200 === $rSubHome['status'] && '<html><body>SUBBLOG_HOME</body></html>' === $rSubHome['body'] && 'HIT (d)' === fc_hdr( $rSubHome, 'x-feathercache' ) );
+
+$rSubCookie = fc_http_req( $port, 'GET', '/subblog/', array( 'Accept-Encoding' => 'identity', 'Accept-Language' => 'ar', 'Cookie' => 'trp_language=en_US' ) );
+check_serve( 'serve/m1: subdirectory /subblog/ with trp_language cookie serves private cookie variant', 200 === $rSubCookie['status'] && '<html><body>SUBBLOG_EN_COOKIE</body></html>' === $rSubCookie['body'] && false !== strpos( fc_hdr( $rSubCookie, 'cache-control' ), 'private' ) && false === strpos( fc_hdr( $rSubCookie, 'cache-control' ), 's-maxage' ) );
+
+$rSubAr = fc_http_req( $port, 'GET', '/subblog/ar/', array( 'Accept-Encoding' => 'identity', 'Accept-Language' => 'es', 'Cookie' => 'trp_language=es_ES' ) );
+check_serve( 'serve/m1: subdirectory /subblog/ar/ ignores foreign trp_language cookie & emits public s-maxage', 200 === $rSubAr['status'] && '<html><body>SUBBLOG_AR</body></html>' === $rSubAr['body'] && false !== strpos( fc_hdr( $rSubAr, 'cache-control' ), 'public' ) && false !== strpos( fc_hdr( $rSubAr, 'cache-control' ), 's-maxage=' ) );
+
+$rSubFr = fc_http_req( $port, 'GET', '/subblog/fr/page/', array( 'Accept-Encoding' => 'identity', 'Cookie' => 'wp-wpml_current_language=en' ) );
+check_serve( 'serve/m1: subdirectory WPML /subblog/fr/page/ ignores foreign wp-wpml_current_language cookie & emits public s-maxage', 200 === $rSubFr['status'] && '<html><body>SUBBLOG_FR_PAGE</body></html>' === $rSubFr['body'] && false !== strpos( fc_hdr( $rSubFr, 'cache-control' ), 'public' ) && false !== strpos( fc_hdr( $rSubFr, 'cache-control' ), 's-maxage=' ) );
+
+// --- Scenario K: M5.5 GAP-04 (// and /./ admin/REST bypasses) & GAP-11 (invalid Sec-CH-UA-Mobile UA fallthrough) ---
+$rSubDoubleLogin = fc_http_req( $port, 'GET', '/subblog//wp-login.php', array( 'Accept-Encoding' => 'identity' ) );
+$rSubDotAdmin    = fc_http_req( $port, 'GET', '/subblog/./wp-admin/', array( 'Accept-Encoding' => 'identity' ) );
+$rSubDoubleRest  = fc_http_req( $port, 'GET', '/subblog//wp-json/wp/v2/posts', array( 'Accept-Encoding' => 'identity' ) );
+check_serve(
+	'serve/m5.5/gap-04: subdirectory /subblog//wp-login.php, /subblog/./wp-admin/, /subblog//wp-json/... bypass cache',
+	'FC-MISS' === $rSubDoubleLogin['body'] && 'FC-MISS' === $rSubDotAdmin['body'] && 'FC-MISS' === $rSubDoubleRest['body']
+);
+
+$GLOBALS['__home_base'] = 'http://127.0.0.1';
+$GLOBALS['__options']['feathercache_settings'] = array_merge( $sett, array( 'mobile_cache' => 1 ) );
+\FeatherCache\Dropin::writeConfig();
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/wp-login.php', '<html><body>TRAP_ROOT_LOGIN</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/wp-login.php' ) );
+$rRootDotLogin = fc_http_req( $port, 'GET', '/./wp-login.php', array( 'Accept-Encoding' => 'identity' ) );
+check_serve( 'serve/m5.5/gap-04: root /./wp-login.php bypasses cache (FC-MISS)', 'FC-MISS' === $rRootDotLogin['body'] );
+
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/gap11-page/', '<html><body>GAP11_DESKTOP</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/gap11-page/' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/gap11-page/', '<html><body>GAP11_MOBILE</body></html>', 3600, true, 'text/html; charset=UTF-8', array( 'url' => '/gap11-page/' ) );
+$rGap11InvMob = fc_http_req(
+	$port,
+	'GET',
+	'/gap11-page/',
+	array(
+		'Accept-Encoding'   => 'identity',
+		'Sec-CH-UA-Mobile'  => 'invalid',
+		'User-Agent'        => 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148',
+	)
+);
+$rGap11ChDesk = fc_http_req(
+	$port,
+	'GET',
+	'/gap11-page/',
+	array(
+		'Accept-Encoding'   => 'identity',
+		'Sec-CH-UA-Mobile'  => '?0',
+		'User-Agent'        => 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148',
+	)
+);
+check_serve(
+	'serve/m5.5/gap-11: invalid Sec-CH-UA-Mobile falls through to Mobile UA (HIT (m)), while ?0 keeps desktop (HIT (d))',
+	200 === $rGap11InvMob['status'] && '<html><body>GAP11_MOBILE</body></html>' === $rGap11InvMob['body'] && 'HIT (m)' === fc_hdr( $rGap11InvMob, 'x-feathercache' )
+	&& 200 === $rGap11ChDesk['status'] && '<html><body>GAP11_DESKTOP</body></html>' === $rGap11ChDesk['body'] && 'HIT (d)' === fc_hdr( $rGap11ChDesk, 'x-feathercache' )
+);
+
+// --- Scenario L: M5.5 R2-GAP-01 (// & /./ exclude_urls, lang_prefixes & ALD normalization) ---
+$GLOBALS['__home_base'] = 'http://127.0.0.1/subblog';
+$GLOBALS['__options']['feathercache_settings'] = $sett;
+$GLOBALS['__options']['trp_settings'] = array(
+	'default-language'                     => 'en_US',
+	'add-subdirectory-to-default-language' => 'no',
+	'url-slugs'                            => array( 'en_US' => 'en', 'es_ES' => 'es', 'ar' => 'ar' ),
+);
+$GLOBALS['__options']['trp_ald_settings'] = array( 'detection-method' => 'browser-and-ip' );
+\FeatherCache\Dropin::writeConfig();
+
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/subblog//checkout/', '<html><body>TRAP_SUB_CHECKOUT</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/subblog//checkout/' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/subblog/./my-account/', '<html><body>TRAP_SUB_ACCOUNT</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/subblog/./my-account/' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/subblog/./', '<html><body>TRAP_SUB_DOT_ROOT</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/subblog/./' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/subblog//es/about/|trp:ar', '<html><body>TRAP_SUB_ES_COOKIE</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/subblog//es/about/', 'trp_cookie' => true ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/subblog//es/about/', '<html><body>SUBBLOG_ES_ABOUT</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/subblog//es/about/' ) );
+
+$rR2SubChk = fc_http_req( $port, 'GET', '/subblog//checkout/', array( 'Accept-Encoding' => 'identity' ) );
+$rR2SubAcc = fc_http_req( $port, 'GET', '/subblog/./my-account/', array( 'Accept-Encoding' => 'identity' ) );
+$rR2SubAld = fc_http_req( $port, 'GET', '/subblog/./', array( 'Accept-Encoding' => 'identity', 'Accept-Language' => 'ar' ) );
+$rR2SubEs  = fc_http_req( $port, 'GET', '/subblog//es/about/', array( 'Accept-Encoding' => 'identity', 'Cookie' => 'trp_language=ar' ) );
+check_serve(
+	'serve/m5.5/r2-gap-01: subdirectory /subblog//checkout/, /subblog/./my-account/, and ALD /subblog/./ bypass cache (FC-MISS)',
+	'FC-MISS' === $rR2SubChk['body'] && 'FC-MISS' === $rR2SubAcc['body'] && 'FC-MISS' === $rR2SubAld['body']
+);
+check_serve(
+	'serve/m5.5/r2-gap-01: subdirectory /subblog//es/about/ ignores foreign trp_language cookie & emits public s-maxage',
+	200 === $rR2SubEs['status'] && '<html><body>SUBBLOG_ES_ABOUT</body></html>' === $rR2SubEs['body']
+	&& false !== strpos( fc_hdr( $rR2SubEs, 'cache-control' ), 'public' )
+	&& false !== strpos( fc_hdr( $rR2SubEs, 'cache-control' ), 's-maxage=' )
+);
+
+$GLOBALS['__home_base'] = 'http://127.0.0.1';
+unset( $GLOBALS['__options']['trp_ald_settings'] );
+\FeatherCache\Dropin::writeConfig();
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/./checkout/', '<html><body>TRAP_ROOT_CHECKOUT</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/./checkout/' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/./es/about/|trp:ar', '<html><body>TRAP_ROOT_ES_COOKIE</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/./es/about/', 'trp_cookie' => true ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/./es/about/', '<html><body>ROOT_ES_ABOUT</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/./es/about/' ) );
+
+$rR2RootChk = fc_http_req( $port, 'GET', '/./checkout/', array( 'Accept-Encoding' => 'identity' ) );
+$rR2RootEs  = fc_http_req( $port, 'GET', '/./es/about/', array( 'Accept-Encoding' => 'identity', 'Cookie' => 'trp_language=ar' ) );
+check_serve(
+	'serve/m5.5/r2-gap-01: root /./checkout/ bypasses cache (FC-MISS) and /./es/about/ isolates foreign cookie',
+	'FC-MISS' === $rR2RootChk['body']
+	&& 200 === $rR2RootEs['status'] && '<html><body>ROOT_ES_ABOUT</body></html>' === $rR2RootEs['body']
+	&& false !== strpos( fc_hdr( $rR2RootEs, 'cache-control' ), 'public' )
+	&& false !== strpos( fc_hdr( $rR2RootEs, 'cache-control' ), 's-maxage=' )
+);
+
+$GLOBALS['__home_base'] = 'https://example.test';
+unset( $GLOBALS['__options']['trp_settings'], $GLOBALS['__options']['icl_sitepress_settings'], $GLOBALS['__options']['trp_ald_settings'] );
+\FeatherCache\Dropin::writeConfig();
 
 echo "\nSERVE SUMMARY: {$pass} passed, {$fail} failed.\n";
 echo ( $fail ? "SERVE FAILED: {$fail} assertion(s)\n" : "ALL SERVE TESTS PASSED\n" );

@@ -207,10 +207,10 @@ final class Embeds {
 	}
 
 	private static function injectBeforeBodyClose( string $html, string $snippet ): string {
-		$pos = strripos( $html, '</body' );
-		if ( false === $pos ) {
+		$bodySpan = SafeScanner::findElementSpan( $html, 'body' );
+		if ( null === $bodySpan ) {
 			return $html . $snippet;
 		}
-		return substr( $html, 0, $pos ) . $snippet . substr( $html, $pos );
+		return substr( $html, 0, $bodySpan[2] ) . $snippet . substr( $html, $bodySpan[2] );
 	}
 }

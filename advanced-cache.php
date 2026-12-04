@@ -71,16 +71,103 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 	 * 2. Hard exclusions (segment-aware: /feedback/ stays cacheable!)
 	 * --------------------------------------------------------------- */
 
-	if ( 1 === preg_match( '#^/(wp-admin|wp-login\.php|wp-json|xmlrpc\.php|wp-cron\.php|wp-sitemap)(/|$|\.)#i', $path ) ) {
+	$normPath = (string) preg_replace( '#/+#', '/', $path );
+	while ( false !== strpos( $normPath, '/./' ) ) {
+		$normPath = str_replace( '/./', '/', $normPath );
+	}
+	if ( strlen( $normPath ) >= 2 && '/.' === substr( $normPath, -2 ) ) {
+		$normPath = substr( $normPath, 0, -1 );
+	}
+	if ( '' === $normPath ) {
+		$normPath = '/';
+	}
+
+	$adminPattern = '#^/(wp-admin|wp-login\.php|wp-json|xmlrpc\.php|wp-cron\.php|wp-sitemap|elementor_library)(/|$|\.)#i';
+	if ( 1 === preg_match( $adminPattern, $normPath ) ) {
 		return;
 	}
-	if ( 1 === preg_match( '#/(feed|rdf|rss|rss2|atom)/?$#i', $path ) ) {
+	if ( 1 === preg_match( '#/(feed|rdf|rss|rss2|atom)/?$#i', $normPath ) ) {
 		return;
 	}
-	if ( '' !== $query && 1 === preg_match( '/(^|&)(feed|sitemap|preview|download_file|trp-edit-translation|customize_changeset_uuid|rest_route)=/i', $query ) ) {
-		return;
+	if ( '' !== $query ) {
+		if ( 1 === preg_match( '/(^|&)(?:feed|sitemap|preview|preview_id|preview_nonce|download_file|trp-edit-translation|customize_changeset_uuid|customize_theme|customize_messenger_channel|wp_scrape_key|rest_route|wc-ajax|elementor-preview|elementor_library|elementor_ajax|fl_builder|et_fb|bricks|vc_editable)(?:=|&|$)/i', $query ) ) {
+			return;
+		}
+		if ( 1 === preg_match( '/(^|&)(?:post_type=elementor_library|action=elementor(?:_ajax)?)(?:&|$)/i', $query ) ) {
+			return;
+		}
+		$excludedQueryKeys = array(
+			'feed'                        => true,
+			'sitemap'                     => true,
+			'preview'                     => true,
+			'preview_id'                  => true,
+			'preview_nonce'               => true,
+			'download_file'               => true,
+			'trp-edit-translation'        => true,
+			'customize_changeset_uuid'    => true,
+			'customize_theme'             => true,
+			'customize_messenger_channel' => true,
+			'wp_scrape_key'               => true,
+			'rest_route'                  => true,
+			'wc-ajax'                     => true,
+			'elementor-preview'           => true,
+			'elementor_library'           => true,
+			'elementor_ajax'              => true,
+			'fl_builder'                  => true,
+			'et_fb'                       => true,
+			'bricks'                      => true,
+			'vc_editable'                 => true,
+		);
+		foreach ( explode( '&', $query ) as $pair ) {
+			if ( '' === $pair ) {
+				continue;
+			}
+			$eqPos = strpos( $pair, '=' );
+			$rawK  = ( false === $eqPos ) ? $pair : substr( $pair, 0, $eqPos );
+			$rawV  = ( false === $eqPos ) ? '' : substr( $pair, $eqPos + 1 );
+			$kDec  = strtolower( rawurldecode( $rawK ) );
+			$brPos = strpos( $kDec, '[' );
+			$kBase = ( false === $brPos ) ? $kDec : substr( $kDec, 0, $brPos );
+			if ( isset( $excludedQueryKeys[ $kBase ] ) ) {
+				return;
+			}
+			if ( 'post_type' === $kBase || 'action' === $kBase ) {
+				$vDec = strtolower( rawurldecode( $rawV ) );
+				if ( ( 'post_type' === $kBase && 'elementor_library' === $vDec )
+					|| ( 'action' === $kBase && ( 'elementor' === $vDec || 'elementor_ajax' === $vDec ) ) ) {
+					return;
+				}
+			}
+		}
+		$qp = array();
+		@parse_str( $query, $qp );
+		if ( is_array( $qp ) && ! empty( $qp ) ) {
+			foreach ( $qp as $k => $v ) {
+				$kl = strtolower( (string) $k );
+				if ( isset( $excludedQueryKeys[ $kl ] ) ) {
+					return;
+				}
+				if ( 'post_type' === $kl || 'action' === $kl ) {
+					$stack = is_array( $v ) ? array_values( $v ) : array( $v );
+					while ( ! empty( $stack ) ) {
+						$item = array_pop( $stack );
+						if ( is_array( $item ) ) {
+							foreach ( $item as $sub ) {
+								$stack[] = $sub;
+							}
+							continue;
+						}
+						$vl = strtolower( (string) $item );
+						if ( ( 'post_type' === $kl && 'elementor_library' === $vl )
+							|| ( 'action' === $kl && ( 'elementor' === $vl || 'elementor_ajax' === $vl ) ) ) {
+							return;
+						}
+					}
+				}
+			}
+		}
 	}
-	if ( 1 === preg_match( '#\.[a-z0-9]{1,8}$#i', $path ) && 1 !== preg_match( '#\.(php|html?)$#i', $path ) ) {
+	if ( 1 === preg_match( '#\.[a-z0-9]{1,8}$#i', $normPath ) && 1 !== preg_match( '#\.(php|html?)$#i', $normPath ) ) {
 		return;
 	}
 
@@ -98,6 +185,26 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 	}
 	$cfg = json_decode( $cfgRaw, true );
 	if ( ! is_array( $cfg ) || empty( $cfg['v'] ) || (int) $cfg['v'] < 3 ) {
+		return;
+	}
+
+	$homeBase = '';
+	if ( isset( $cfg['home_base'] ) && is_string( $cfg['home_base'] ) ) {
+		$hbTrim = trim( $cfg['home_base'], " \t\n\r\0\x0B/" );
+		if ( '' !== $hbTrim ) {
+			$homeBase = '/' . $hbTrim;
+		}
+	}
+	$normRelPath = $normPath;
+	if ( '' !== $homeBase ) {
+		if ( $normPath === $homeBase ) {
+			$normRelPath = '/';
+		} elseif ( 0 === strpos( $normPath, $homeBase . '/' ) ) {
+			$normSub     = substr( $normPath, strlen( $homeBase ) );
+			$normRelPath = ( false !== $normSub && '' !== $normSub ) ? $normSub : '/';
+		}
+	}
+	if ( $normRelPath !== $normPath && 1 === preg_match( $adminPattern, $normRelPath ) ) {
 		return;
 	}
 
@@ -207,10 +314,10 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 				continue;
 			}
 			if ( '#' === $ex[0] ) {
-				if ( 1 === @preg_match( $ex, $path ) ) {
+				if ( 1 === @preg_match( $ex, $normPath ) || ( $normRelPath !== $normPath && 1 === @preg_match( $ex, $normRelPath ) ) ) {
 					return;
 				}
-			} elseif ( 0 === strpos( $path, $ex ) ) {
+			} elseif ( 0 === strpos( $normPath, $ex ) || ( $normRelPath !== $normPath && 0 === strpos( $normRelPath, $ex ) ) ) {
 				return;
 			}
 		}
@@ -222,15 +329,20 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 
 	$view = 'd';
 	if ( ! empty( $cfg['mobile'] ) ) {
-		$isMobile = false;
+		$isMobile  = false;
+		$chDecided = false;
 		if ( isset( $_SERVER['HTTP_SEC_CH_UA_MOBILE'] ) ) {
 			$ch = trim( (string) $_SERVER['HTTP_SEC_CH_UA_MOBILE'] );
 			if ( '?1' === $ch ) {
-				$isMobile = true;
+				$isMobile  = true;
+				$chDecided = true;
 			} elseif ( '?0' === $ch ) {
-				$isMobile = false;
+				$isMobile  = false;
+				$chDecided = true;
 			}
-		} elseif ( isset( $_SERVER['HTTP_USER_AGENT'] )
+		}
+		if ( ! $chDecided
+			&& isset( $_SERVER['HTTP_USER_AGENT'] )
 			&& 1 === preg_match( '/(iphone|ipod|blackberry|opera mini|opera mobi|iemobile|windows phone|mobile)/i', (string) $_SERVER['HTTP_USER_AGENT'] ) ) {
 			$isMobile = true;
 		}
@@ -241,8 +353,8 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 
 	$langPrefixes   = ( isset( $cfg['lang_prefixes'] ) && is_array( $cfg['lang_prefixes'] ) ) ? $cfg['lang_prefixes'] : array();
 	$hasExplicitPfx = false;
-	if ( '/' !== $path && ! empty( $langPrefixes ) ) {
-		$lowerPath = strtolower( $path );
+	if ( '/' !== $normRelPath && ! empty( $langPrefixes ) ) {
+		$lowerPath = strtolower( $normRelPath );
 		foreach ( $langPrefixes as $slug ) {
 			if ( ! is_string( $slug ) || '' === $slug ) {
 				continue;
@@ -257,7 +369,7 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 
 	// TranslatePress Automatic Language Detection: let first-visit root '/'
 	// without trp_language cookie reach WP so redirect logic can run.
-	if ( ! empty( $cfg['ald'] ) && '/' === $path && empty( $_COOKIE['trp_language'] ) && ! empty( $_SERVER['HTTP_ACCEPT_LANGUAGE'] ) ) {
+	if ( ! empty( $cfg['ald'] ) && '/' === $normRelPath && empty( $_COOKIE['trp_language'] ) && ! empty( $_SERVER['HTTP_ACCEPT_LANGUAGE'] ) ) {
 		return;
 	}
 

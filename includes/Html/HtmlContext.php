@@ -249,14 +249,20 @@ final class HtmlContext {
 	private function scanBodyTokens( string $bodyInner ): void {
 		list( $work ) = SafeScanner::shieldRawBlocks( $bodyInner, SafeScanner::DEFAULT_SHIELD_TAGS, true );
 
-		$len          = strlen( $work );
-		$pos          = 0;
-		$sectionDepth = 0;
-		$topSections  = 0;
-		$inHeaderNav  = 0;
-		$inFooter     = 0;
-		// Fallback byte window when a page does not use <section> landmarks.
-		$atfByteLimit = 14336;
+		$len            = strlen( $work );
+		$pos            = 0;
+		$lastOffset     = 0;
+		$nonHeaderBytes = 0;
+		$seenMain       = false;
+		$sectionDepth   = 0;
+		$topSections    = 0;
+		$inHeaderNav    = 0;
+		$inFooter       = 0;
+		$inPopup        = 0;
+		$tagStack       = array();
+		$tagIndices     = array();
+		// Fallback byte window of non-header/non-popup content when a page lacks <section> landmarks.
+		$atfByteLimit = 24576;
 
 		while ( $pos < $len ) {
 			$lt = strpos( $work, '<', $pos );
@@ -274,13 +280,35 @@ final class HtmlContext {
 				if ( false === $gt ) {
 					break;
 				}
+				if ( 0 === $inHeaderNav && 0 === $inFooter && 0 === $inPopup ) {
+					$nonHeaderBytes += ( $gt + 1 - $lastOffset );
+				}
+				$lastOffset = $gt + 1;
+
 				$closeName = strtolower( trim( substr( $work, $lt + 2, $gt - $lt - 2 ) ) );
-				if ( 'section' === $closeName && $sectionDepth > 0 ) {
-					$sectionDepth--;
-				} elseif ( ( 'header' === $closeName || 'nav' === $closeName ) && $inHeaderNav > 0 ) {
-					$inHeaderNav--;
-				} elseif ( 'footer' === $closeName && $inFooter > 0 ) {
-					$inFooter--;
+				if ( ! empty( $tagIndices[ $closeName ] ) ) {
+					$matchIdx = $tagIndices[ $closeName ][ count( $tagIndices[ $closeName ] ) - 1 ];
+					while ( count( $tagStack ) > $matchIdx ) {
+						$frame = array_pop( $tagStack );
+						$fTag  = $frame[0];
+						$flags = $frame[1];
+						array_pop( $tagIndices[ $fTag ] );
+						if ( empty( $tagIndices[ $fTag ] ) ) {
+							unset( $tagIndices[ $fTag ] );
+						}
+						if ( ( $flags & 1 ) && $sectionDepth > 0 ) {
+							$sectionDepth--;
+						}
+						if ( ( $flags & 2 ) && $inHeaderNav > 0 ) {
+							$inHeaderNav--;
+						}
+						if ( ( $flags & 4 ) && $inFooter > 0 ) {
+							$inFooter--;
+						}
+						if ( ( $flags & 8 ) && $inPopup > 0 ) {
+							$inPopup--;
+						}
+					}
 				}
 				$pos = $gt + 1;
 				continue;
@@ -300,39 +328,129 @@ final class HtmlContext {
 				break;
 			}
 
-			$tag = strtolower( substr( $work, $lt + 1, $nameEnd - $lt - 1 ) );
+			if ( 0 === $inHeaderNav && 0 === $inFooter && 0 === $inPopup ) {
+				$nonHeaderBytes += ( $lt - $lastOffset );
+			}
+
+			$tag           = strtolower( substr( $work, $lt + 1, $nameEnd - $lt - 1 ) );
+			$openTag       = substr( $work, $lt, $gt - $lt + 1 );
 			$isSelfClosing = isset( SafeScanner::VOID_TAGS[ $tag ] ) || SafeScanner::isSelfClosingTag( $work, $lt, $gt );
 
-			if ( ! $isSelfClosing ) {
-				if ( 'section' === $tag ) {
-					if ( 0 === $sectionDepth ) {
-						$topSections++;
-					}
-					$sectionDepth++;
-				} elseif ( 'header' === $tag || 'nav' === $tag ) {
-					$inHeaderNav++;
-				} elseif ( 'footer' === $tag ) {
-					$inFooter++;
+			$isHeader = ( 'header' === $tag || 'nav' === $tag );
+			$isFooter = ( 'footer' === $tag );
+			$isPopup  = self::isPopupContainerOpenTag( $tag, $openTag );
+
+			// Reset byte counter once at the first main landmark outside header/footer/popup
+			// so a large <div>-based Elementor/Block header does not consume the Hero ATF window.
+			if ( ! $seenMain && 0 === $inHeaderNav && 0 === $inFooter && 0 === $inPopup && ! $isHeader && ! $isFooter && ! $isPopup ) {
+				if ( self::isMainLandmarkOpenTag( $tag, $openTag ) ) {
+					$seenMain       = true;
+					$nonHeaderBytes = 0;
 				}
 			}
 
+			if ( ! $isSelfClosing ) {
+				$isSection = ( 'section' === $tag );
+				if ( $isSection ) {
+					if ( 0 === $sectionDepth && 0 === $inHeaderNav && 0 === $inFooter && 0 === $inPopup && ! $isPopup ) {
+						$topSections++;
+					}
+					$sectionDepth++;
+				} elseif ( $isHeader ) {
+					$inHeaderNav++;
+				} elseif ( $isFooter ) {
+					$inFooter++;
+				}
+				if ( $isPopup ) {
+					$inPopup++;
+				}
+				$flags = ( $isSection ? 1 : 0 )
+					| ( $isHeader ? 2 : 0 )
+					| ( $isFooter ? 4 : 0 )
+					| ( $isPopup ? 8 : 0 );
+				$tagIndices[ $tag ][] = count( $tagStack );
+				$tagStack[]           = array( $tag, $flags );
+			}
+
 			// Above-the-fold heuristics:
-			// - Everything inside <header>/<nav>
-			// - Top-level hero sections #1 and #2 (not inside <footer>)
-			// - Or first ~14KB of body when page lacks <section> tags
-			$isAtf = ( 0 === $inFooter ) && (
+			// - Everything inside <header>/<nav> (unless inside a popup/footer)
+			// - Top-level hero sections #1 and #2 (outside <header>/<nav>/<footer>/popup)
+			// - Or first ~24KB of post-header main content when page lacks <section> tags
+			$isAtf = ( 0 === $inFooter && 0 === $inPopup && ! $isPopup ) && (
 				$inHeaderNav > 0
 				|| ( $topSections >= 1 && $topSections <= 2 )
-				|| ( 0 === $topSections && $lt < $atfByteLimit )
+				|| ( 0 === $topSections && $nonHeaderBytes < $atfByteLimit )
 			);
 
-			$openTag = substr( $work, $lt, $gt - $lt + 1 );
-			$id      = (string) SafeScanner::getAttr( $openTag, 'id' );
-			$cls     = (string) SafeScanner::getAttr( $openTag, 'class' );
+			if ( 0 === $inHeaderNav && 0 === $inFooter && 0 === $inPopup ) {
+				$nonHeaderBytes += ( $gt + 1 - $lt );
+			}
+			$lastOffset = $gt + 1;
+
+			$id  = (string) SafeScanner::getAttr( $openTag, 'id' );
+			$cls = (string) SafeScanner::getAttr( $openTag, 'class' );
 
 			$this->recordTagTokens( $tag, $id, $cls, $isAtf );
 			$pos = $gt + 1;
 		}
+	}
+
+	private static function isPopupContainerOpenTag( string $tag, string $openTag ): bool {
+		if ( 'dialog' === $tag ) {
+			return true;
+		}
+		if ( false === stripos( $openTag, 'popup' ) && false === stripos( $openTag, 'dialog' ) && false === stripos( $openTag, 'aria-modal' ) ) {
+			return false;
+		}
+		$elType = SafeScanner::getAttr( $openTag, 'data-elementor-type' );
+		if ( null !== $elType && 0 === strcasecmp( trim( $elType ), 'popup' ) ) {
+			return true;
+		}
+		$role = SafeScanner::getAttr( $openTag, 'role' );
+		if ( null !== $role ) {
+			$roleLow = strtolower( trim( $role ) );
+			if ( 'dialog' === $roleLow || 'alertdialog' === $roleLow ) {
+				return true;
+			}
+		}
+		$modal = SafeScanner::getAttr( $openTag, 'aria-modal' );
+		if ( null !== $modal && 0 === strcasecmp( trim( $modal ), 'true' ) ) {
+			return true;
+		}
+		$cls = (string) SafeScanner::getAttr( $openTag, 'class' );
+		if ( '' !== $cls && 1 === preg_match( '/(?:^|\s)(?:elementor-location-popup|elementor-popup-modal)(?:\s|$)/i', $cls ) ) {
+			return true;
+		}
+		return false;
+	}
+
+	private static function isMainLandmarkOpenTag( string $tag, string $openTag ): bool {
+		if ( 'main' === $tag ) {
+			return true;
+		}
+		if ( false !== stripos( $openTag, 'role' ) ) {
+			$role = SafeScanner::getAttr( $openTag, 'role' );
+			if ( null !== $role && 0 === strcasecmp( trim( $role ), 'main' ) ) {
+				return true;
+			}
+		}
+		if ( false !== stripos( $openTag, 'data-elementor-type' ) ) {
+			$elType = SafeScanner::getAttr( $openTag, 'data-elementor-type' );
+			if ( null !== $elType ) {
+				$elLow = strtolower( trim( $elType ) );
+				if ( 'wp-page' === $elLow
+					|| 'wp-post' === $elLow
+					|| 'single-post' === $elLow
+					|| 'single-page' === $elLow
+					|| 'archive' === $elLow
+					|| 'product' === $elLow
+					|| 'product-archive' === $elLow
+				) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	private function recordTagTokens( string $tag, string $id, string $classAttr, bool $isAtf ): void {

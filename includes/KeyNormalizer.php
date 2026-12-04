@@ -76,6 +76,33 @@ final class KeyNormalizer {
 	);
 
 	/**
+	 * Query parameter names that unconditionally bypass optimization and page caching
+	 * (wordPress system endpoints, preview/customizer modes, and page builders).
+	 */
+	const HARD_EXCLUDED_QUERY_KEYS = array(
+		'feed'                        => true,
+		'sitemap'                     => true,
+		'preview'                     => true,
+		'preview_id'                  => true,
+		'preview_nonce'               => true,
+		'download_file'               => true,
+		'trp-edit-translation'        => true,
+		'customize_changeset_uuid'    => true,
+		'customize_theme'             => true,
+		'customize_messenger_channel' => true,
+		'wp_scrape_key'               => true,
+		'rest_route'                  => true,
+		'wc-ajax'                     => true,
+		'elementor-preview'           => true,
+		'elementor_library'           => true,
+		'elementor_ajax'              => true,
+		'fl_builder'                  => true,
+		'et_fb'                       => true,
+		'bricks'                      => true,
+		'vc_editable'                 => true,
+	);
+
+	/**
 	 * Detect scheme consistently behind reverse proxies & Cloudflare Flexible SSL.
 	 */
 	public static function detectScheme( array $server ): string {
@@ -146,23 +173,130 @@ final class KeyNormalizer {
 	}
 
 	/**
-	 * Hard exclusions: admin, login, REST, XML-RPC, cron, sitemaps, feeds,
-	 * preview queries, and static asset extensions.
-	 * Segment-aware for feeds so '/feedback/' is NOT falsely excluded.
+	 * Normalize a WordPress installation base path ('' for root, '/subblog'
+	 * for subdirectory). Pure PHP, zero WordPress dependencies.
 	 */
-	public static function isHardExcludedPath( string $path, string $query = '' ): bool {
-		if ( preg_match( '#^/(wp-admin|wp-login\.php|wp-json|xmlrpc\.php|wp-cron\.php|wp-sitemap)(/|$|\.)#i', $path ) ) {
+	public static function normalizeHomeBase( string $homeBase ): string {
+		$trimmed = trim( $homeBase, " \t\n\r\0\x0B/" );
+		return '' !== $trimmed ? '/' . $trimmed : '';
+	}
+
+	/**
+	 * Strip a normalized home_base prefix from an absolute URL path on segment
+	 * boundaries (so '/subblog-other/...' is never stripped by '/subblog').
+	 */
+	public static function stripHomeBase( string $path, string $homeBase = '' ): string {
+		$path = '' !== $path ? $path : '/';
+		$base = self::normalizeHomeBase( $homeBase );
+		if ( '' === $base ) {
+			return $path;
+		}
+		if ( $path === $base ) {
+			return '/';
+		}
+		if ( 0 === strpos( $path, $base . '/' ) ) {
+			$rel = substr( $path, strlen( $base ) );
+			return ( false !== $rel && '' !== $rel ) ? $rel : '/';
+		}
+		return $path;
+	}
+
+	/**
+	 * Collapse consecutive slashes and '/./' (including trailing '/.') segments
+	 * for exclusion matching without mutating cache key paths.
+	 */
+	private static function collapseSlashDotSegments( string $path ): string {
+		$norm = (string) preg_replace( '#/+#', '/', $path );
+		while ( false !== strpos( $norm, '/./' ) ) {
+			$norm = str_replace( '/./', '/', $norm );
+		}
+		if ( strlen( $norm ) >= 2 && '/.' === substr( $norm, -2 ) ) {
+			$norm = substr( $norm, 0, -1 );
+		}
+		return '' !== $norm ? $norm : '/';
+	}
+
+	/**
+	 * Hard exclusions: admin, login, REST, XML-RPC, cron, sitemaps, feeds,
+	 * page builders/customizer preview queries, and static asset extensions.
+	 * Segment-aware for feeds and subdirectory installs so '/feedback/' and
+	 * '/subblog/guides/my-wp-admin-tutorial/' are NOT falsely excluded.
+	 */
+	public static function isHardExcludedPath( string $path, string $query = '', string $homeBase = '' ): bool {
+		$normPath     = self::collapseSlashDotSegments( $path );
+		$adminPattern = '#^/(wp-admin|wp-login\.php|wp-json|xmlrpc\.php|wp-cron\.php|wp-sitemap|elementor_library)(/|$|\.)#i';
+		if ( 1 === preg_match( $adminPattern, $normPath ) ) {
+			return true;
+		}
+		$relPath = self::stripHomeBase( $normPath, $homeBase );
+		if ( $relPath !== $normPath && 1 === preg_match( $adminPattern, $relPath ) ) {
 			return true;
 		}
 		// Match /feed, /feed/, /blog/feed/, /comments/feed/, /rss2/ etc. — never /feedback/.
-		if ( preg_match( '#/(feed|rdf|rss|rss2|atom)/?$#i', $path ) ) {
+		if ( 1 === preg_match( '#/(feed|rdf|rss|rss2|atom)/?$#i', $normPath ) ) {
 			return true;
 		}
-		if ( '' !== $query && preg_match( '/(^|&)(feed|sitemap|preview|download_file|trp-edit-translation|customize_changeset_uuid|rest_route)=/i', $query ) ) {
-			return true;
+		if ( '' !== $query ) {
+			if ( 1 === preg_match( '/(^|&)(?:feed|sitemap|preview|preview_id|preview_nonce|download_file|trp-edit-translation|customize_changeset_uuid|customize_theme|customize_messenger_channel|wp_scrape_key|rest_route|wc-ajax|elementor-preview|elementor_library|elementor_ajax|fl_builder|et_fb|bricks|vc_editable)(?:=|&|$)/i', $query ) ) {
+				return true;
+			}
+			if ( 1 === preg_match( '/(^|&)(?:post_type=elementor_library|action=elementor(?:_ajax)?)(?:&|$)/i', $query ) ) {
+				return true;
+			}
+			// Decode per key=value pair without cross-pair %26/%3D delimiter injection.
+			foreach ( explode( '&', $query ) as $pair ) {
+				if ( '' === $pair ) {
+					continue;
+				}
+				$eqPos = strpos( $pair, '=' );
+				$rawK  = ( false === $eqPos ) ? $pair : substr( $pair, 0, $eqPos );
+				$rawV  = ( false === $eqPos ) ? '' : substr( $pair, $eqPos + 1 );
+				$kDec  = strtolower( rawurldecode( $rawK ) );
+				$brPos = strpos( $kDec, '[' );
+				$kBase = ( false === $brPos ) ? $kDec : substr( $kDec, 0, $brPos );
+				if ( isset( self::HARD_EXCLUDED_QUERY_KEYS[ $kBase ] ) ) {
+					return true;
+				}
+				if ( 'post_type' === $kBase || 'action' === $kBase ) {
+					$vDec = strtolower( rawurldecode( $rawV ) );
+					if ( ( 'post_type' === $kBase && 'elementor_library' === $vDec )
+						|| ( 'action' === $kBase && ( 'elementor' === $vDec || 'elementor_ajax' === $vDec ) ) ) {
+						return true;
+					}
+				}
+			}
+			// Also evaluate PHP parse_str() semantics (dots/spaces -> '_', array syntax, '+' decoding)
+			// so exclusion matches normalizeQuery() and $_GET identically.
+			$qp = array();
+			@parse_str( $query, $qp );
+			if ( is_array( $qp ) && ! empty( $qp ) ) {
+				foreach ( $qp as $k => $v ) {
+					$kl = strtolower( (string) $k );
+					if ( isset( self::HARD_EXCLUDED_QUERY_KEYS[ $kl ] ) ) {
+						return true;
+					}
+					if ( 'post_type' === $kl || 'action' === $kl ) {
+						$stack = is_array( $v ) ? array_values( $v ) : array( $v );
+						while ( ! empty( $stack ) ) {
+							$item = array_pop( $stack );
+							if ( is_array( $item ) ) {
+								foreach ( $item as $sub ) {
+									$stack[] = $sub;
+								}
+								continue;
+							}
+							$vl = strtolower( (string) $item );
+							if ( ( 'post_type' === $kl && 'elementor_library' === $vl )
+								|| ( 'action' === $kl && ( 'elementor' === $vl || 'elementor_ajax' === $vl ) ) ) {
+								return true;
+							}
+						}
+					}
+				}
+			}
 		}
 		// Static-looking paths (images, css, js, fonts, xml, etc.) are never page-cached.
-		if ( preg_match( '#\.[a-z0-9]{1,8}$#i', $path ) && ! preg_match( '#\.(php|html?)$#i', $path ) ) {
+		if ( 1 === preg_match( '#\.[a-z0-9]{1,8}$#i', $normPath ) && 1 !== preg_match( '#\.(php|html?)$#i', $normPath ) ) {
 			return true;
 		}
 		return false;
@@ -170,21 +304,27 @@ final class KeyNormalizer {
 
 	/**
 	 * Match path against user-configured exclusion lines (prefix or #regex#).
+	 * Checks both full path and home_base-stripped path for subdirectory installs.
 	 *
 	 * @param string   $path     Normalized URL path.
 	 * @param string[] $excludes Exclusion rules.
+	 * @param string   $homeBase Normalized home base path ('' or '/subblog').
 	 */
-	public static function isPathExcluded( string $path, array $excludes ): bool {
+	public static function isPathExcluded( string $path, array $excludes, string $homeBase = '' ): bool {
+		$normPath = self::collapseSlashDotSegments( $path );
+		$relPath  = self::stripHomeBase( $normPath, $homeBase );
 		foreach ( $excludes as $ex ) {
 			if ( ! is_string( $ex ) || '' === $ex ) {
 				continue;
 			}
 			if ( '#' === $ex[0] ) {
-				$m = @preg_match( $ex, $path );
-				if ( 1 === $m ) {
+				if ( 1 === @preg_match( $ex, $normPath ) ) {
 					return true;
 				}
-			} elseif ( 0 === strpos( $path, $ex ) ) {
+				if ( $relPath !== $normPath && 1 === @preg_match( $ex, $relPath ) ) {
+					return true;
+				}
+			} elseif ( 0 === strpos( $normPath, $ex ) || ( $relPath !== $normPath && 0 === strpos( $relPath, $ex ) ) ) {
 				return true;
 			}
 		}
@@ -322,21 +462,25 @@ final class KeyNormalizer {
 
 	/**
 	 * Determine if a URL path already begins with an explicit language slug
-	 * (e.g. /es/, /fr/, /ar/, /de/, /ru/). Prevents N*N cookie fragmentation.
+	 * (e.g. /es/, /fr/, /ar/, /de/, /ru/) after stripping subdirectory home_base.
+	 * Prevents N*N cookie fragmentation.
 	 *
 	 * @param string   $path         URL path.
 	 * @param string[] $langPrefixes Configured language URL slugs.
+	 * @param string   $homeBase     Normalized home base path ('' or '/subblog').
 	 */
-	public static function hasExplicitLangPrefix( string $path, array $langPrefixes ): bool {
-		if ( empty( $langPrefixes ) || '/' === $path ) {
+	public static function hasExplicitLangPrefix( string $path, array $langPrefixes, string $homeBase = '' ): bool {
+		$normPath = self::collapseSlashDotSegments( $path );
+		$relPath  = self::stripHomeBase( $normPath, $homeBase );
+		if ( empty( $langPrefixes ) || '/' === $relPath ) {
 			return false;
 		}
+		$p = strtolower( $relPath );
 		foreach ( $langPrefixes as $slug ) {
 			if ( ! is_string( $slug ) || '' === $slug ) {
 				continue;
 			}
 			$s = '/' . trim( strtolower( $slug ), '/' );
-			$p = strtolower( $path );
 			if ( $p === $s || 0 === strpos( $p, $s . '/' ) ) {
 				return true;
 			}
@@ -440,6 +584,7 @@ final class KeyNormalizer {
 		$isMobile = ! empty( $cfg['mobile'] ) && self::isMobileRequest( $server );
 		$view     = $isMobile ? 'm' : 'd';
 
+		$homeBase     = isset( $cfg['home_base'] ) && is_string( $cfg['home_base'] ) ? self::normalizeHomeBase( $cfg['home_base'] ) : '';
 		$langPrefixes = isset( $cfg['lang_prefixes'] ) && is_array( $cfg['lang_prefixes'] ) ? $cfg['lang_prefixes'] : array();
 		$langCookie   = self::extractLangCookie( $cookies );
 		$usedLangKey  = false;
@@ -447,7 +592,7 @@ final class KeyNormalizer {
 
 		// Only fold language cookie into key when path has NO explicit language prefix
 		// (prevents N*N fragmentation on /es/, /fr/, /ar/ URLs).
-		if ( '' !== $langCookie['key'] && ! self::hasExplicitLangPrefix( $path, $langPrefixes ) ) {
+		if ( '' !== $langCookie['key'] && ! self::hasExplicitLangPrefix( $path, $langPrefixes, $homeBase ) ) {
 			$langSuffix  = '|' . $langCookie['key'] . ':' . $langCookie['val'];
 			$usedLangKey = true;
 		}
