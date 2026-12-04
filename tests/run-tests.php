@@ -144,7 +144,8 @@ file_put_contents(
 /* ================================================================== */
 
 $defs = \FeatherCache\Options::defaults();
-check( 'options: version is 2.1.2', '2.1.2' === FEATHERCACHE_VERSION );
+check( 'options: version is 2.1.3', '2.1.3' === FEATHERCACHE_VERSION );
+check( 'options: default cache_ttl is 86400 (24h)', 86400 === (int) $defs['cache_ttl'] );
 check( 'options: default js_delay_timeout is 12000', 12000 === (int) $defs['js_delay_timeout'] );
 check( 'options: default cache_swr is 86400', 86400 === (int) $defs['cache_swr'] );
 check( 'options: default purge_mode is smart', 'smart' === $defs['purge_mode'] );
@@ -3617,9 +3618,9 @@ $upg212Raw = @shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $
 @unlink( $upg212Path );
 $upg212Res = is_string( $upg212Raw ) ? json_decode( $upg212Raw, true ) : null;
 check(
-	'v2.1.2/upgrade: Plugin::upgrade() from 2.1.1 -> 2.1.2 preserves cached pages on disk without flushing',
+	'v2.1.2/upgrade: Plugin::upgrade() from 2.1.1 -> current preserves cached pages on disk without flushing',
 	is_array( $upg212Res )
-	&& '2.1.2' === ( $upg212Res['version'] ?? '' )
+	&& FEATHERCACHE_VERSION === ( $upg212Res['version'] ?? '' )
 	&& true === ( $upg212Res['file_kept'] ?? false )
 	&& (int) ( $upg212Res['pages'] ?? 0 ) >= 1
 );
@@ -3838,6 +3839,68 @@ check(
 	&& false !== strpos( $v212AdminHtml, '/evolutioncache/v1/images/tick' )
 	&& 9 === $v212ApiRows
 	&& empty( $v212DupIds )
+);
+
+/* ================================================================== */
+/* 18. v2.1.3 24h Default TTL Migration & Apache mod_php Self-Chain   */
+/* ================================================================== */
+
+$v213RestSrc   = (string) file_get_contents( FEATHERCACHE_DIR . 'includes/Rest.php' );
+$v213WarmerSrc = (string) file_get_contents( FEATHERCACHE_DIR . 'includes/Warmer.php' );
+check(
+	'v2.1.3/apache: Rest::warmerTick() & imagesTick() async detach works on Apache mod_php (no fastcgi_finish_request gate) and sends X-Accel-Buffering: no',
+	0 === preg_match( '/if\s*\(\s*\$async[^{]*fastcgi_finish_request/', $v213RestSrc )
+	&& substr_count( $v213RestSrc, "header( 'X-Accel-Buffering: no' );" ) >= 2
+	&& false !== strpos( $v213WarmerSrc, "'blocking'    => ! \$isVerified," )
+	&& substr_count( $v213WarmerSrc, 'if ( self::shouldChainLoopback( $st ) ) {' ) >= 4
+);
+
+// Subprocess check: Plugin::upgrade() from 2.1.2 auto-migrates legacy 3600 cache_ttl -> 86400 while preserving custom TTLs & cached pages!
+$upg213Code = <<<'PHP'
+<?php
+require __DIR__ . '/../wp-stubs.php';
+function register_activation_hook( $f, $cb ) {}
+function register_deactivation_hook( $f, $cb ) {}
+if ( ! function_exists( 'is_admin' ) ) { function is_admin() { return true; } }
+if ( ! function_exists( 'plugin_basename' ) ) { function plugin_basename( $f ) { return 'feathercache/feathercache.php'; } }
+$GLOBALS['__options']['feathercache_version']  = '2.1.2';
+$GLOBALS['__options']['feathercache_settings'] = array(
+	'page_cache' => 1,
+	'cache_ttl'  => 3600,
+	'cache_swr'  => 86400,
+);
+require __DIR__ . '/../../feathercache.php';
+\FeatherCache\CacheStore::writePage( 'https://example.test/v213-keep/', '<html><body>V213</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/v213-keep/' ) );
+\FeatherCache\Plugin::upgrade();
+$migratedTtl = (int) \FeatherCache\Options::all()['cache_ttl'];
+$pagesKept   = \FeatherCache\CacheStore::stats()['pages'];
+
+// Custom TTL (e.g. 7200) must NOT be overwritten on upgrade!
+$GLOBALS['__options']['feathercache_version']                = '2.1.2';
+$GLOBALS['__options']['feathercache_settings']['cache_ttl']  = 7200;
+\FeatherCache\Plugin::upgrade();
+$customTtl = (int) \FeatherCache\Options::all()['cache_ttl'];
+
+echo json_encode( array(
+	'ver'          => get_option( 'feathercache_version' ),
+	'migrated_ttl' => $migratedTtl,
+	'custom_ttl'   => $customTtl,
+	'pages_kept'   => $pagesKept,
+) );
+PHP;
+$upg213Path = __DIR__ . '/tmp/upg213_sub.php';
+@mkdir( dirname( $upg213Path ), 0755, true );
+file_put_contents( $upg213Path, $upg213Code );
+$upg213Raw = @shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $upg213Path ) );
+@unlink( $upg213Path );
+$upg213Res = is_string( $upg213Raw ) ? json_decode( $upg213Raw, true ) : null;
+check(
+	'v2.1.3/ttl: Plugin::upgrade() migrates legacy 3600 cache_ttl -> 86400, preserves custom TTL (7200), and keeps cached pages intact',
+	is_array( $upg213Res )
+	&& '2.1.3' === ( $upg213Res['ver'] ?? '' )
+	&& 86400 === ( $upg213Res['migrated_ttl'] ?? 0 )
+	&& 7200 === ( $upg213Res['custom_ttl'] ?? 0 )
+	&& 1 === ( $upg213Res['pages_kept'] ?? 0 )
 );
 
 // Clean up all M1 test globals before end-of-suite serve-test.php seed.

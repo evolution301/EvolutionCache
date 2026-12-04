@@ -99,7 +99,7 @@ final class Options {
 		return array(
 			// Core page cache & delivery.
 			'page_cache'            => 1,
-			'cache_ttl'             => 3600,
+			'cache_ttl'             => 86400,
 			'cache_swr'             => 86400,
 			'mobile_cache'          => 0,
 			'gzip'                  => 1,

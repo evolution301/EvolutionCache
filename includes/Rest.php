@@ -422,8 +422,7 @@ final class Rest {
 			$async = (bool) $request->get_param( 'async' );
 		}
 
-		if ( $async && 'cli-server' !== PHP_SAPI && 'cli' !== PHP_SAPI
-			&& ( function_exists( 'litespeed_finish_request' ) || function_exists( 'fastcgi_finish_request' ) ) ) {
+		if ( $async && 'cli-server' !== PHP_SAPI && 'cli' !== PHP_SAPI ) {
 			if ( function_exists( 'ignore_user_abort' ) ) {
 				@ignore_user_abort( true );
 			}
@@ -435,8 +434,15 @@ final class Rest {
 				header( 'Content-Type: application/json; charset=utf-8' );
 				header( 'Content-Length: ' . strlen( $payload ) );
 				header( 'Connection: close' );
+				header( 'X-Accel-Buffering: no' );
 			}
 			echo $payload;
+			if ( function_exists( 'ob_get_level' ) ) {
+				while ( ob_get_level() > 0 ) {
+					@ob_end_flush();
+				}
+			}
+			@flush();
 			if ( function_exists( 'litespeed_finish_request' ) ) {
 				@litespeed_finish_request();
 			} elseif ( function_exists( 'fastcgi_finish_request' ) ) {
@@ -485,8 +491,7 @@ final class Rest {
 			$async = (bool) $request->get_param( 'async' );
 		}
 
-		if ( $async && 'cli-server' !== PHP_SAPI && 'cli' !== PHP_SAPI
-			&& ( function_exists( 'litespeed_finish_request' ) || function_exists( 'fastcgi_finish_request' ) ) ) {
+		if ( $async && 'cli-server' !== PHP_SAPI && 'cli' !== PHP_SAPI ) {
 			if ( function_exists( 'ignore_user_abort' ) ) {
 				@ignore_user_abort( true );
 			}
@@ -498,6 +503,7 @@ final class Rest {
 				header( 'Content-Type: application/json; charset=utf-8' );
 				header( 'Content-Length: ' . strlen( $payload ) );
 				header( 'Connection: close' );
+				header( 'X-Accel-Buffering: no' );
 			}
 			echo $payload;
 			if ( function_exists( 'ob_get_level' ) ) {

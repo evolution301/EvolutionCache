@@ -283,6 +283,7 @@ final class Warmer {
 					$q['updated_at'] = time();
 					if ( $force ) {
 						// Explicit manual warm with reset=true allows a single fresh loopback probe.
+						$q['loopback_verified']      = false;
 						$q['loopback_blocked']       = false;
 						$q['loopback_blocked_until'] = 0;
 						$q['backoff_until']          = 0;
@@ -447,15 +448,17 @@ final class Warmer {
 			return;
 		}
 
-		$canSend = false;
+		$isVerified = false;
+		$canSend    = false;
 		self::mutateQueue(
-			function ( array $cur ) use ( $now, &$canSend ) {
+			function ( array $cur ) use ( $now, &$canSend, &$isVerified ) {
 				if ( self::isLoopbackBlocked( $cur, $now )
 					|| (int) ( $cur['backoff_until'] ?? 0 ) > $now
 					|| (int) ( $cur['loopback_inflight_until'] ?? 0 ) > $now ) {
 					return null;
 				}
 				$cur['loopback_inflight_until'] = $now + 10;
+				$isVerified                     = ! empty( $cur['loopback_verified'] );
 				$canSend                        = true;
 				return $cur;
 			}
@@ -468,22 +471,36 @@ final class Warmer {
 		$code       = 0;
 		$errored    = false;
 		try {
+			// First probe runs blocking (timeout 12s, budget 2) to verify 2xx vs WAF 403/301/404;
+			// subsequent hops run fire-and-forget (blocking=false, 0.01s) so Apache mod_php + reverse proxies never timeout!
 			$res = $httpPost(
 				$tickUrl,
 				array(
-					'timeout'     => 3,
+					'timeout'     => $isVerified ? 0.01 : 12,
+					'blocking'    => ! $isVerified,
 					'redirection' => 0,
 					'sslverify'   => true,
 					'headers'     => array_merge( $headers, array( 'Content-Type' => 'application/json' ) ),
 					'body'        => (string) wp_json_encode(
 						array(
 							'async'  => true,
-							'budget' => self::TICK_BUDGET,
+							'budget' => $isVerified ? self::TICK_BUDGET : 2,
 						)
 					),
 				)
 			);
-			if ( function_exists( 'is_wp_error' ) && is_wp_error( $res ) ) {
+			if ( $isVerified ) {
+				if ( function_exists( 'is_wp_error' ) && is_wp_error( $res ) ) {
+					$msg = (string) $res->get_error_message();
+					if ( false === stripos( $msg, 'timed out' ) && false === stripos( $msg, 'timeout' ) ) {
+						$errored = true;
+					} else {
+						$code = 202;
+					}
+				} else {
+					$code = 202;
+				}
+			} elseif ( function_exists( 'is_wp_error' ) && is_wp_error( $res ) ) {
 				$errored = true;
 			} elseif ( function_exists( 'wp_remote_retrieve_response_code' ) ) {
 				$code = (int) wp_remote_retrieve_response_code( $res );
@@ -495,18 +512,20 @@ final class Warmer {
 		if ( ! $errored && $code >= 200 && $code < 300 ) {
 			self::mutateQueue(
 				function ( array $cur ) {
-					if ( 0 === (int) ( $cur['consecutive_failures'] ?? 0 )
+					if ( ! empty( $cur['loopback_verified'] )
+						&& 0 === (int) ( $cur['consecutive_failures'] ?? 0 )
 						&& 0 === (int) ( $cur['backoff_until'] ?? 0 )
 						&& empty( $cur['loopback_blocked'] )
 						&& 0 === (int) ( $cur['loopback_blocked_until'] ?? 0 )
 						&& 0 === (int) ( $cur['loopback_block_strikes'] ?? 0 ) ) {
 						return null;
 					}
-					$cur['consecutive_failures']   = 0;
-					$cur['backoff_until']          = 0;
-					$cur['loopback_blocked']       = false;
-					$cur['loopback_blocked_until'] = 0;
-					$cur['loopback_block_strikes'] = 0;
+					$cur['loopback_verified']       = true;
+					$cur['consecutive_failures']    = 0;
+					$cur['backoff_until']           = 0;
+					$cur['loopback_blocked']        = false;
+					$cur['loopback_blocked_until']  = 0;
+					$cur['loopback_block_strikes']  = 0;
 					return $cur;
 				}
 			);
@@ -516,6 +535,7 @@ final class Warmer {
 					$now                            = time();
 					$failures                       = (int) ( $cur['consecutive_failures'] ?? 0 ) + 1;
 					$delay                          = min( 300, 15 * (int) pow( 2, max( 0, $failures - 1 ) ) );
+					$cur['loopback_verified']       = false;
 					$cur['consecutive_failures']    = $failures;
 					$cur['backoff_until']           = $now + $delay;
 					$cur['loopback_inflight_until'] = 0;
@@ -547,15 +567,18 @@ final class Warmer {
 			|| 'cli-server' === PHP_SAPI ) {
 			return;
 		}
-		if ( ! function_exists( 'litespeed_finish_request' ) && ! function_exists( 'fastcgi_finish_request' ) ) {
-			return;
-		}
 		if ( ! self::hasPendingWork() ) {
 			return;
 		}
 		$q   = self::readQueueRaw();
 		$now = time();
 		if ( self::isLoopbackBlocked( $q, $now ) || (int) ( $q['backoff_until'] ?? 0 ) > $now ) {
+			return;
+		}
+
+		if ( ! function_exists( 'litespeed_finish_request' ) && ! function_exists( 'fastcgi_finish_request' ) ) {
+			// Apache mod_php: never delay visitor response; kick off non-blocking loopback chain instead!
+			self::dispatchSignedLoopbackTick();
 			return;
 		}
 
@@ -575,7 +598,8 @@ final class Warmer {
 	}
 
 	/**
-	 * Hourly scheduled entry: strictly honors warmer_enabled setting.
+	 * Hourly scheduled entry: strictly honors warmer_enabled setting and chains
+	 * remaining slices via loopback so Apache + DISABLE_WP_CRON finishes in minutes.
 	 */
 	public static function runScheduled(): void {
 		self::recordCronHeartbeat();
@@ -583,7 +607,10 @@ final class Warmer {
 		if ( empty( $sett['warmer_enabled'] ) || empty( $sett['page_cache'] ) ) {
 			return;
 		}
-		self::run( 0, false, false );
+		$st = self::run( 0, false, false );
+		if ( self::shouldChainLoopback( $st ) ) {
+			self::dispatchSignedLoopbackTick();
+		}
 	}
 
 	/**
@@ -600,7 +627,10 @@ final class Warmer {
 			$saved    = (int) Options::all()['warmer_limit'];
 			$effLimit = $saved > 0 ? $saved : 100;
 		}
-		self::run( $effLimit, (bool) $reset, false );
+		$st = self::run( $effLimit, (bool) $reset, false );
+		if ( self::shouldChainLoopback( $st ) ) {
+			self::dispatchSignedLoopbackTick();
+		}
 	}
 
 	/**
@@ -608,7 +638,10 @@ final class Warmer {
 	 */
 	public static function runContinue(): void {
 		self::recordCronHeartbeat();
-		self::run( 0, false, true );
+		$st = self::run( 0, false, true );
+		if ( self::shouldChainLoopback( $st ) ) {
+			self::dispatchSignedLoopbackTick();
+		}
 	}
 
 	/**

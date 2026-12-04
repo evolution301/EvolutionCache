@@ -3,6 +3,17 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.1.3] - 2026-12-05
+
+### Changed / 优化
+- **24-Hour Default Page Cache TTL (`cache_ttl = 86400`)**:
+  - Upgraded default `cache_ttl` from `3600` (1h) to `86400` (24h) and added non-destructive `< 2.1.3` auto-migration for installs still on the legacy `3600` default, eliminating unnecessary hourly full-site re-warms while `PurgeHooks` handles instant content-change invalidation.
+
+### Fixed / 修复
+- **Unattended Warmer Self-Chaining on Apache `mod_php` (`Warmer.php` + `Rest.php`)**:
+  - Removed the `fastcgi_finish_request` / `litespeed_finish_request` gate in `Rest::warmerTick()` and `Rest::imagesTick()` so Apache `mod_php` (`apache2handler`) flushes `200` (`Content-Length` + `Connection: close` + `X-Accel-Buffering: no`) under `ignore_user_abort(true)` and always chains the next loopback slice.
+  - Added loopback continuation chaining to `Warmer::runScheduled()`, `runManual()`, `runContinue()`, and Apache `maybeRunPostResponseTick()`, plus hybrid verified non-blocking (`blocking => false`) loopback dispatch after initial `2xx` verification so reverse-proxied Apache containers finish full warm-ups in ~2 minutes with zero open browser tabs.
+
 ## [2.1.2] - 2026-12-04
 
 ### Added / 新增
