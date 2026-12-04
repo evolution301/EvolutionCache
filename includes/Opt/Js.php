@@ -80,11 +80,13 @@ final class Js {
 		$pairedInlineIds = array();
 		$hasAfterOwners  = array();
 		$autoDeferKeys   = array();
+		$onclickFns      = array();
 		if ( 'delay' === $mode ) {
 			$pairInfo        = self::analyzeScriptPlan( $html, $delayExcludes );
 			$pairedInlineIds = $pairInfo['paired'];
 			$hasAfterOwners  = $pairInfo['has_after'];
 			$autoDeferKeys   = $pairInfo['auto_defer'];
+			$onclickFns      = $pairInfo['onclick_fns'];
 		}
 
 		$delayed = 0;
@@ -93,8 +95,8 @@ final class Js {
 		$html = SafeScanner::replaceTagBlocks(
 			$html,
 			'script',
-			function ( string $openTag, string $body, string $full ) use ( $mode, $delayExcludes, $pairedInlineIds, $hasAfterOwners, $autoDeferKeys, &$delayed ) {
-				return self::rewriteScript( $openTag, $body, $full, $mode, $delayExcludes, $pairedInlineIds, $hasAfterOwners, $autoDeferKeys, $delayed );
+			function ( string $openTag, string $body, string $full ) use ( $mode, $delayExcludes, $pairedInlineIds, $hasAfterOwners, $autoDeferKeys, $onclickFns, &$delayed ) {
+				return self::rewriteScript( $openTag, $body, $full, $mode, $delayExcludes, $pairedInlineIds, $hasAfterOwners, $autoDeferKeys, $onclickFns, $delayed );
 			},
 			array( 'style', 'noscript', 'template', 'textarea', 'pre', 'svg' ),
 			false
@@ -123,7 +125,7 @@ final class Js {
 	 *  4) Select lightweight, dependency-safe, jQuery-free TRP/header-menu boot scripts for `defer` promotion.
 	 *
 	 * @param array<int,string> $delayExcludes
-	 * @return array{paired:array<string,bool>,has_after:array<string,bool>,auto_defer:array<string,bool>}
+	 * @return array{paired:array<string,bool>,has_after:array<string,bool>,auto_defer:array<string,bool>,onclick_fns:array<string,bool>}
 	 */
 	private static function analyzeScriptPlan( string $html, array $delayExcludes ): array {
 		$paired           = array();
@@ -132,12 +134,15 @@ final class Js {
 		$externalScripts  = array();
 		$jqueryDelayed    = false;
 		$elementorDelayed = false;
+		$hasWpcf7Form     = ( false !== stripos( $html, 'wpcf7-form' ) );
+		$onclickFns       = self::extractOnclickFunctionNames( $html );
 
 		SafeScanner::replaceTagBlocks(
 			$html,
 			'script',
 			function ( string $openTag, string $body, string $full ) use (
 				$delayExcludes,
+				$hasWpcf7Form,
 				&$afterToOwner,
 				&$inlineBodiesById,
 				&$externalScripts,
@@ -171,6 +176,9 @@ final class Js {
 					|| 'feathercache-delay' === $id;
 
 				$isExcluded = $explicitKeep;
+				if ( ! $isExcluded && $hasWpcf7Form && ( 'wp-hooks-js' === $id || 'wp-i18n-js' === $id ) ) {
+					$isExcluded = true;
+				}
 				if ( ! $isExcluded ) {
 					foreach ( $delayExcludes as $needle ) {
 						if ( '' !== $needle && ( false !== strpos( $srcLower, $needle ) || ( '' !== $id && false !== strpos( $id, $needle ) ) ) ) {
@@ -221,6 +229,11 @@ final class Js {
 				$hasAfter[ $ownerId ] = true;
 			}
 		}
+		// Keep wp-hooks-js synchronous ahead of wp-i18n-js when CF7 requires wp.i18n (prevents defer/sync inversion).
+		if ( $hasWpcf7Form ) {
+			$hasAfter['wp-hooks-js'] = true;
+			$hasAfter['wp-i18n-js']  = true;
+		}
 
 		$autoDefer = array();
 		$depRegex  = '/\b(?:jQuery|elementorFrontend|elementorModules|EvgSwiper)\b|\$\s*\(|\$\./';
@@ -256,7 +269,7 @@ final class Js {
 			if ( preg_match( '/(?:^|[\/_-])(?:jquery|elementor-frontend|elementor-pro-frontend|elementor-waypoints|swiper)(?:[._-]|$|\?)/i', $token ) ) {
 				continue;
 			}
-			if ( ! preg_match( '/(?:^|[\/_-])(?:trp-clickable(?:-[a-z0-9_-]+)?|trp-language-switcher|trp-switcher|hello-frontend|hello-theme-frontend|astra-theme-js|generate-menu|kadence-navigation|nav-menu|menu-toggle|header-menu)(?:[._\-\s]|$|\?)/i', $token ) ) {
+			if ( ! preg_match( '/(?:^|[\/_-])(?:trp-clickable(?:-[a-z0-9_-]+)?|trp-language-switcher|trp-switcher|hello-frontend|hello-theme-frontend|astra-theme-js|generate-menu|kadence-navigation|nav-menu|menu-toggle|header-menu|site-header-boot|header-boot|faq-accordion|accordion|factory-lightbox|img-lightbox|lightbox|showroom-slider|whatsapp-widget)(?:[._\-\s]|$|\?)/i', $token ) ) {
 				continue;
 			}
 
@@ -295,16 +308,17 @@ final class Js {
 					continue;
 				}
 			} else {
-				// Non-local or virtual URL: never promote 3rd-party hosts, and never promote if jQuery/Elementor are delayed.
-				if ( $jqueryDelayed || $elementorDelayed ) {
-					continue;
-				}
+				// Non-local or virtual/stealth URL: never promote 3rd-party hosts; allow already-defer'd
+				// lightweight UI handles even when jQuery/Elementor are delayed on the same page.
 				$srcHost = '';
 				if ( 0 !== strpos( $sc['src'], '/' ) || 0 === strpos( $sc['src'], '//' ) ) {
 					$parsedSrc = function_exists( 'wp_parse_url' ) ? wp_parse_url( ( 0 === strpos( $sc['src'], '//' ) ? 'https:' . $sc['src'] : $sc['src'] ) ) : parse_url( $sc['src'] );
 					$srcHost   = is_array( $parsedSrc ) && isset( $parsedSrc['host'] ) ? strtolower( (string) $parsedSrc['host'] ) : '';
 				}
 				if ( '' !== $srcHost && ( '' === $homeHost || $srcHost !== $homeHost ) ) {
+					continue;
+				}
+				if ( ( $jqueryDelayed || $elementorDelayed ) && empty( $sc['hasDefer'] ) ) {
 					continue;
 				}
 			}
@@ -320,10 +334,76 @@ final class Js {
 		}
 
 		return array(
-			'paired'     => $paired,
-			'has_after'  => $hasAfter,
-			'auto_defer' => $autoDefer,
+			'paired'      => $paired,
+			'has_after'   => $hasAfter,
+			'auto_defer'  => $autoDefer,
+			'onclick_fns' => $onclickFns,
 		);
+	}
+
+	/**
+	 * Extract custom JS function identifiers invoked inside HTML onclick="..." attributes.
+	 *
+	 * @return array<string,bool>
+	 */
+	private static function extractOnclickFunctionNames( string $html ): array {
+		$fns = array();
+		if ( false === stripos( $html, 'onclick' ) ) {
+			return $fns;
+		}
+		if ( ! preg_match_all( '/\bonclick\s*=\s*(["\'])(.*?)\1/is', $html, $matches ) ) {
+			return $fns;
+		}
+		$builtins = array(
+			'window' => true, 'document' => true, 'history' => true, 'location' => true,
+			'console' => true, 'alert' => true, 'confirm' => true, 'event' => true,
+			'this' => true, 'return' => true, 'void' => true, 'true' => true, 'false' => true,
+			'if' => true, 'for' => true, 'while' => true, 'try' => true,
+		);
+		foreach ( $matches[2] as $expr ) {
+			if ( preg_match_all( '/(?:^|[;(&|!?\s])(?:window\.)?([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/', $expr, $calls ) ) {
+				foreach ( $calls[1] as $fn ) {
+					if ( ! isset( $builtins[ $fn ] ) ) {
+						$fns[ $fn ] = true;
+					}
+				}
+			}
+		}
+		return $fns;
+	}
+
+	/**
+	 * Check whether a classic inline script is a lightweight, zero-dependency UI handler
+	 * (defines page [onclick] functions or binds local FAQ/accordion/lightbox/modal DOM events
+	 * without jQuery, Elementor, analytics trackers, or external script injection).
+	 *
+	 * @param array<string,bool> $onclickFns
+	 */
+	private static function isZeroDepInteractiveInline( string $body, array $onclickFns ): bool {
+		$len = strlen( $body );
+		if ( $len <= 0 || $len > 24576 ) {
+			return false;
+		}
+		// Never auto-keep scripts touching jQuery, Elementor, CF7, analytics/pixel SDKs, XHR/Beacon, or dynamic <script> injection.
+		if ( preg_match( '/\b(?:jQuery|elementorFrontend|elementorModules|Swiper|EvgSwiper|gtag|dataLayer|fbq|ttq|clarity|_hmt|lintrk|grecaptcha|turnstile|wpcf7|wc_|woocommerce|XMLHttpRequest|sendBeacon)\b|\$\s*\(|\$\.|createElement\s*\(\s*["\']script["\']/i', $body ) ) {
+			return false;
+		}
+		// 1) Defines any function called by an [onclick="..."] attribute on this page.
+		if ( ! empty( $onclickFns ) ) {
+			foreach ( $onclickFns as $fn => $_ ) {
+				$q = preg_quote( $fn, '/' );
+				if ( preg_match( '/(?:\bfunction\s+' . $q . '\b|(?:window\s*\.\s*|\b)' . $q . '\s*=\s*function\b|window\s*\[\s*["\']' . $q . '["\']\s*\]\s*=)/', $body ) ) {
+					return true;
+				}
+			}
+		}
+		// 2) Tiny (<=16KB) pure-DOM interactive UI widget script (FAQ/accordion/lightbox/modal/tabs/file-slot).
+		if ( $len <= 16384
+			&& preg_match( '/\b(?:addEventListener|onclick)\b/', $body )
+			&& preg_match( '/(?:faq|accordion|lightbox|modal|drawer|data-evg-add-file|aria-expanded)/i', $body ) ) {
+			return true;
+		}
+		return false;
 	}
 
 	private static function rewriteScript(
@@ -335,6 +415,7 @@ final class Js {
 		array $pairedInlineIds,
 		array $hasAfterOwners,
 		array $autoDeferKeys,
+		array $onclickFns,
 		int &$delayed
 	): string {
 		$parsed = SafeScanner::parseOpenTag( $openTag );
@@ -394,8 +475,15 @@ final class Js {
 
 		$isExcluded = $explicitKeep;
 
-		// Always keep synchronous Google Consent Mode default initialization (prevents GDPR race).
+		// Always keep synchronous Google Consent Mode default initialization (prevents GDPR race),
+		// CF7 core wp-hooks / wp-i18n primitives (when paired), and zero-dependency [onclick]/FAQ inline UI scripts.
 		if ( ! $isExcluded && null === $src && self::isConsentDefaultInline( $body ) ) {
+			$isExcluded = true;
+		}
+		if ( ! $isExcluded && null !== $src && ( 'wp-hooks-js' === $id || 'wp-i18n-js' === $id ) && isset( $hasAfterOwners[ $id ] ) && isset( $pairedInlineIds['wp-i18n-js-after'] ) ) {
+			$isExcluded = true;
+		}
+		if ( ! $isExcluded && null === $src && 'module' !== $type && self::isZeroDepInteractiveInline( $body, $onclickFns ) ) {
 			$isExcluded = true;
 		}
 
@@ -523,10 +611,10 @@ final class Js {
 			. 'var a=t.closest("a[href]");'
 			. 'if(a){var h=(a.getAttribute("href")||"").trim();'
 			. 'var tog=(h===""||h==="#"||h.indexOf("javascript:")===0)'
-			. '||(a.matches&&a.matches("[aria-haspopup],[aria-expanded],[aria-controls],[role=button],[role=tab],.dropdown-toggle,.menu-toggle,.sub-menu-toggle,.ast-menu-toggle,.elementor-menu-toggle,.faq-trigger,.trp-ls-shortcode-disabled-language,[data-toggle],[data-bs-toggle],[data-wp-on--click]"))'
+			. '||(a.matches&&a.matches("[onclick],[aria-haspopup],[aria-expanded],[aria-controls],[role=button],[role=tab],.dropdown-toggle,.menu-toggle,.sub-menu-toggle,.ast-menu-toggle,.elementor-menu-toggle,.faq-trigger,[class*=faq-trigger],[class*=accordion-trigger],.trp-ls-shortcode-disabled-language,[data-toggle],[data-bs-toggle],[data-wp-on--click]"))'
 			. '||!!a.closest(".trp-ls-shortcode-current-language,.trp-current-language-item__wrapper");'
 			. 'return tog?a:null}'
-			. 'var e=t.closest("button,[role=button],[role=tab],.menu-toggle,.sub-menu-toggle,.ast-menu-toggle,.elementor-menu-toggle,.wp-block-navigation__responsive-container-open,.wp-block-navigation-submenu__toggle,.faq-trigger,.dropdown-toggle,.elementor-tab-title,[data-wp-on--click],[aria-haspopup],[aria-expanded],[aria-controls],[data-toggle],[data-bs-toggle],.trp-shortcode-arrow,.trp-current-language-item__wrapper,.trp-ls-shortcode-current-language,.trp-ls-shortcode-disabled-language,.trp-shortcode-switcher__wrapper,.trp-shortcode-overlay,.trp-language-switcher,a[href=\'#\'],a[href=\'\'],a[href^=\'javascript:\']");'
+			. 'var e=t.closest("button,[onclick],[role=button],[role=tab],.menu-toggle,.sub-menu-toggle,.ast-menu-toggle,.elementor-menu-toggle,.wp-block-navigation__responsive-container-open,.wp-block-navigation-submenu__toggle,.faq-trigger,[class*=faq-trigger],[class*=accordion-trigger],.dropdown-toggle,.elementor-tab-title,[data-wp-on--click],[aria-haspopup],[aria-expanded],[aria-controls],[data-toggle],[data-bs-toggle],.trp-shortcode-arrow,.trp-current-language-item__wrapper,.trp-ls-shortcode-current-language,.trp-ls-shortcode-disabled-language,.trp-shortcode-switcher__wrapper,.trp-shortcode-overlay,.trp-language-switcher,a[href=\'#\'],a[href=\'\'],a[href^=\'javascript:\']");'
 			. 'if(!e)return null;'
 			. 'if(e.tagName==="BUTTON"){var bt=(e.getAttribute("type")||"").toLowerCase();if(bt==="submit"||(!bt&&e.form))return null}'
 			. 'if((e.tagName==="INPUT"&&(e.type||"").toLowerCase()!=="button")||e.tagName==="TEXTAREA"||e.tagName==="SELECT")return null;'

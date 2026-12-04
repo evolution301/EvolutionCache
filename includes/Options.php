@@ -110,7 +110,7 @@ final class Options {
 			'minify_html'           => 1,
 			'serve_header'          => 1,
 			'warmer_enabled'        => 1,
-			'warmer_limit'          => 100,
+			'warmer_limit'          => 150,
 			'github_updates'        => 1,
 			'exclude_urls'          => "/cart\n/checkout\n/my-account",
 			'query_whitelist'       => "p\npage_id\npage\npaged\nlang\ntrp-language\npost_type\ncpage",

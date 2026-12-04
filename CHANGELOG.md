@@ -3,6 +3,14 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.1.4] - 2026-12-05
+
+### Fixed / 修复
+- **Smart Interactive JS Classification under `js_mode=delay` (`Opt\Js`)**:
+  - Preserved zero-dependency inline `<script>` blocks that define functions referenced by page `[onclick="..."]` attributes (`openLightbox`, `evcOpenCase`, `psCopyCurrentUrl`, etc.) or bind lightweight pure-DOM FAQ/accordion/lightbox/modal interactions (`<=16KB`), eliminating mobile first-tap `ReferenceError` and async accordion lag with zero TBT cost while keeping Clarity/GA/GTM/FB/Turnstile/jQuery delayed.
+  - Added `[onclick]`, `[class*=faq-trigger]`, and `[class*=accordion-trigger]` to `ec-delay-rt` first-click capture/replay for jQuery-backed `onclick`/FAQ elements.
+  - Preserved `defer` on same-origin lightweight UI scripts (`faq-accordion`, `lightbox`, `showroom-slider`, `whatsapp-widget`, `site-header-boot`) even on virtual/stealth URLs alongside delayed jQuery, and kept `wp-hooks-js` + `wp-i18n-js` + `wp-i18n-js-after` in synchronous footer order on pages containing `.wpcf7-form`.
+
 ## [2.1.3] - 2026-12-05
 
 ### Changed / 优化

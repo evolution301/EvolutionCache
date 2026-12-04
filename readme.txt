@@ -4,7 +4,7 @@ Tags: performance, cache, pagespeed, brotli, lcp, core-web-vitals
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.1.3
+Stable tag: 2.1.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -32,6 +32,9 @@ EvolutionCache v2.1 面向全生态 WordPress 网站（Elementor / Hello Element
 2. 无需额外配置即可生效；后台左侧菜单 "EvolutionCache" 可查看状态、获取 AI 接管密钥或展开高级设置。
 
 == Changelog ==
+
+= 2.1.4 =
+* 交互脚本智能分级（`Opt\Js`）：在 `js_mode=delay` 继续延迟重型第三方统计/像素/验证/jQuery 保双 100 分的同时，自动原位保留零依赖 `[onclick]` 函数定义内联脚本、轻量纯 DOM FAQ/折叠/弹窗脚本、已带 `defer` 的同源轻量交互脚本（灯箱/轮播/抽屉/WhatsApp 挂件）及含 CF7 表单页的 `wp-hooks`/`wp-i18n` 顺序链；同时补齐 `[onclick]` 与 `[class*=faq-trigger]` 首次点击拦截重放兜底
 
 = 2.1.3 =
 * 默认缓存有效期（TTL）由 3,600 秒（1 小时）优化为 86,400 秒（24 小时，老版本保持默认 3600 的站点自动无损平滑迁移），配合内容修改精准失效钩子，彻底消除每小时全站到期重爬

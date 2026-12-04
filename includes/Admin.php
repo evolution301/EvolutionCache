@@ -154,7 +154,7 @@ final class Admin {
 					'reveal'         => '显示密钥',
 					'hide'           => '隐藏密钥',
 					'confirmRotate'  => '重新生成后，旧的 API 密钥和内部 SWR 签名将立即失效。确定继续吗？',
-					'confirmReset'   => '确定恢复 v2.0 双 100 推荐默认配置吗？（当前 API 密钥会被保留）',
+					'confirmReset'   => '确定恢复双 100 推荐默认配置吗？（当前 API 密钥会被保留）',
 					'unsaved'        => '有未保存的设置更改',
 					'saved'          => '所有设置已同步',
 					'running'        => '预热运行中',
@@ -1031,7 +1031,7 @@ final class Admin {
 						<div class="ec-card-head">
 							<div>
 								<h2 class="ec-card-title">缓存维护与默认配置</h2>
-								<p class="ec-card-desc">v2.0 开箱即双 100 最优；任何优化模块异常均自动回退原始 HTML。</p>
+								<p class="ec-card-desc">开箱即双 100 推荐配置；任何优化模块异常均自动回退原始 HTML。</p>
 							</div>
 						</div>
 						<div class="ec-card-body">
@@ -1058,7 +1058,7 @@ final class Admin {
 								<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form" data-ec-confirm="reset">
 									<input type="hidden" name="action" value="feathercache_reset">
 									<?php wp_nonce_field( 'feathercache_reset' ); ?>
-									<button type="submit" class="button ec-btn ec-btn-danger">重置 v2.0 推荐默认</button>
+									<button type="submit" class="button ec-btn ec-btn-danger">恢复推荐默认配置</button>
 								</form>
 							</div>
 							<p class="ec-field-help" style="margin-top:10px">「重置默认」会恢复所有缓存与前端优化参数为推荐值，并保留当前的 API 密钥。</p>
@@ -1217,8 +1217,8 @@ final class Admin {
 							<div class="ec-field-list">
 								<?php
 								self::renderSwitchRow( 'page_cache', '启用整页静态缓存', '关闭时仅停用整页缓存，前端 CSS / JS / 图片优化仍独立运行。', $s );
-								self::renderNumberRow( 'cache_ttl', '缓存有效期 (TTL)', '页面在磁盘与 CDN 中保持新鲜的时长（300 – 2,592,000 秒）。', $s, 300, 2592000, '秒' );
-								self::renderNumberRow( 'cache_swr', 'SWR 过期宽限期', 'TTL 过期后立即返回旧页并后台静默重建，消除冷缓存 TTFB 尖峰（0 = 关闭）。', $s, 0, 604800, '秒' );
+								self::renderNumberRow( 'cache_ttl', '缓存有效期 (TTL)', '默认 86,400 秒（24 小时）；发文章或改页面时会自动秒级精准清除，无需调短（300 – 2,592,000 秒）。', $s, 300, 2592000, '秒' );
+								self::renderNumberRow( 'cache_swr', 'SWR 过期宽限期', 'TTL 过期后立即返回旧页并后台静默重建，消除冷缓存 TTFB 尖峰（默认 86,400 秒；0 = 关闭）。', $s, 0, 604800, '秒' );
 								self::renderSwitchRow( 'mobile_cache', '移动端独立缓存视图', '按 <code>Sec-CH-UA-Mobile</code> / UA 拆分缓存。纯响应式站点建议保持关闭以节省一半磁盘与预热成本。', $s );
 								?>
 							</div>
@@ -1284,8 +1284,8 @@ final class Admin {
 							</div>
 							<div class="ec-field-list">
 								<?php
-								self::renderSwitchRow( 'warmer_enabled', '启用每小时自动预热', '按 20 秒时间片续跑直至全站预热完成，带并发退避与 SSRF 防护。', $s );
-								self::renderNumberRow( 'warmer_limit', '单轮预热页数上限', '自动巡检每次收集的最大 URL 数（0 – 500；手动触发在设为 0 时默认按 100 执行）。', $s, 0, 500, '页' );
+								self::renderSwitchRow( 'warmer_enabled', '启用后台自动预热与到期续热', '安装、清缓存或到期后自动在后台无阻塞连跑预热，未过期的页面秒跳不重爬。', $s );
+								self::renderNumberRow( 'warmer_limit', '单轮预热页数上限', '自动预热收集的最大 URL 数（默认 150，范围 0 – 500；手动触发在设为 0 时按 150 执行）。', $s, 0, 500, '页' );
 								self::renderSwitchRow( 'github_updates', '启用 GitHub Releases 更新检查', '每 6 小时仅在后台/定时任务检测官方仓库新版本并接入 WP 原生自动更新（前台请求零外连）。', $s );
 								?>
 							</div>
@@ -1407,7 +1407,7 @@ final class Admin {
 								self::renderSwitchRow( 'img_lazy', '首屏外图片原生懒加载', '为首屏外图片添加 <code>loading="lazy" decoding="async"</code>，尊重 <code>skip-lazy</code> / <code>data-ec-keep</code>。', $s );
 								self::renderSwitchRow( 'img_dimensions', '全站图片 / SVG / 国旗补齐宽高', '自动探测本地光栅图与 SVG <code>viewBox</code> 补齐成对 <code>width</code> + <code>height</code> 锁死 CLS=0。', $s );
 								self::renderSwitchRow( 'img_sizes_fix', '自动纠偏异常 sizes 属性', '修正如 <code>(max-width:768px) 1400px</code> 等错误声明，防止移动端误下超大原图。', $s );
-								self::renderSwitchRow( 'img_avif_webp', '启用 AVIF / WebP 现代格式交付', '使用 <code>&lt;picture style="display:contents"&gt;</code> 透明交付已就绪的 AVIF/WebP 变体及视频 Poster。', $s );
+								self::renderSwitchRow( 'img_avif_webp', '启用 AVIF / WebP 自动转码与交付', '后台自动扫描媒体库异步生成 AVIF/WebP（无需等访客访问、零阻塞 TTFB），就绪后通过 <code>&lt;picture style="display:contents"&gt;</code> 透明交付。', $s );
 								self::renderSwitchRow( 'img_resize', '多断点响应式转码 (384/480/768/1024w)', '配合 AVIF/WebP 后台队列生成多宽度变体；关闭时仅转码单张原宽图。', $s );
 								self::renderSwitchRow( 'embed_facade', 'YouTube/Vimeo 静态 Facade 与视频延载', '点击时才加载第三方 iframe（含 <code>referrerPolicy</code>），非 LCP 自动播放视频交互后挂载。', $s );
 								self::renderNumberRow( 'img_eager_count', '正文首屏急加载图片数', '除页头与主 LCP 外，正文中保留不懒加载的图片数量（0 – 10；页头 Logo 不占用名额）。', $s, 0, 10, '张' );
@@ -1738,7 +1738,7 @@ final class Admin {
 				return array( 'type' => 'ok', 'text' => 'API 密钥已重新生成，旧密钥与内部 SWR 签名已立即失效。' );
 			}
 			if ( 'reset' === $msg ) {
-				return array( 'type' => 'ok', 'text' => '已恢复 v2.0 双 100 推荐默认配置（现有 API 密钥已保留），并已刷新页面缓存。' );
+				return array( 'type' => 'ok', 'text' => '已恢复双 100 推荐默认配置（现有 API 密钥已保留），并已刷新页面缓存。' );
 			}
 			if ( 'update_found' === $msg ) {
 				return array( 'type' => 'warn', 'text' => '检测到 GitHub 新版本！可点击「前往 WP 一键更新」或等待 WordPress 自动更新完成。' );

@@ -144,7 +144,7 @@ file_put_contents(
 /* ================================================================== */
 
 $defs = \FeatherCache\Options::defaults();
-check( 'options: version is 2.1.3', '2.1.3' === FEATHERCACHE_VERSION );
+check( 'options: version is 2.1.4', '2.1.4' === FEATHERCACHE_VERSION );
 check( 'options: default cache_ttl is 86400 (24h)', 86400 === (int) $defs['cache_ttl'] );
 check( 'options: default js_delay_timeout is 12000', 12000 === (int) $defs['js_delay_timeout'] );
 check( 'options: default cache_swr is 86400', 86400 === (int) $defs['cache_swr'] );
@@ -3897,10 +3897,53 @@ $upg213Res = is_string( $upg213Raw ) ? json_decode( $upg213Raw, true ) : null;
 check(
 	'v2.1.3/ttl: Plugin::upgrade() migrates legacy 3600 cache_ttl -> 86400, preserves custom TTL (7200), and keeps cached pages intact',
 	is_array( $upg213Res )
-	&& '2.1.3' === ( $upg213Res['ver'] ?? '' )
+	&& FEATHERCACHE_VERSION === ( $upg213Res['ver'] ?? '' )
 	&& 86400 === ( $upg213Res['migrated_ttl'] ?? 0 )
 	&& 7200 === ( $upg213Res['custom_ttl'] ?? 0 )
 	&& 1 === ( $upg213Res['pages_kept'] ?? 0 )
+);
+
+/* ================================================================== */
+/* 19. v2.1.4 Smart Interactive JS Classification (onclick/FAQ/CF7)   */
+/* ================================================================== */
+
+$v214Html = '<!DOCTYPE html><html><head></head><body>'
+	. '<div class="gallery-item" onclick="openLightbox(this)"><img src="/a.jpg"></div>'
+	. '<button class="pfb-faq-trigger" aria-expanded="false">Q1</button>'
+	. '<form class="wpcf7-form"><input type="text"></form>'
+	. '<script>window.clarity=window.clarity||function(){};var s=document.createElement("script");s.src="https://www.clarity.ms/tag/x";</script>'
+	. '<script>(function(){window.openLightbox=function(el){return el;};window.closeLightbox=function(){};})();</script>'
+	. '<script>(function(){var ts=document.querySelectorAll("#pfb-faq .pfb-faq-trigger");ts.forEach(function(t){t.addEventListener("click",function(){});});})();</script>'
+	. '<script id="wp-hooks-js" src="https://example.test/x/i/js/dist/hooks.js"></script>'
+	. '<script id="wp-i18n-js" src="https://example.test/x/i/js/dist/i18n.js"></script>'
+	. '<script id="wp-i18n-js-after">wp.i18n.setLocaleData({"text direction\u0004ltr":["ltr"]});</script>'
+	. '<script defer id="jquery-core-js" src="https://example.test/x/i/js/jquery/jq.js"></script>'
+	. '<script defer id="child-theme-faq-accordion-js" src="https://example.test/x/tc/assets/faq123"></script>'
+	. '<script defer id="child-theme-factory-lightbox-js" src="https://example.test/x/tc/assets/lb123"></script>'
+	. '<script defer id="child-theme-whatsapp-widget-js" src="https://example.test/x/tc/assets/wa123"></script>'
+	. '</body></html>';
+$v214Out = \FeatherCache\Opt\Js::process( $v214Html, array( 'js_mode' => 'delay', 'js_delay_timeout' => 12000, 'js_delay_exclude' => '' ) );
+
+check(
+	'v2.1.4/js: preserves zero-dep [onclick] & inline FAQ scripts while still delaying Clarity & jQuery',
+	1 === preg_match( '#<script>\(function\(\)\{window\.openLightbox=#', $v214Out )
+	&& 1 === preg_match( '#<script>\(function\(\)\{var ts=document\.querySelectorAll\("\#pfb-faq#', $v214Out )
+	&& 1 === preg_match( '#<script type="text/ec-delay">window\.clarity=#', $v214Out )
+	&& 1 === preg_match( '#id="jquery-core-js"[^>]*type="text/ec-delay"#', $v214Out )
+);
+check(
+	'v2.1.4/js: preserves synchronous footer order for wp-hooks-js -> wp-i18n-js -> wp-i18n-js-after on wpcf7-form pages',
+	1 === preg_match( '#<script id="wp-hooks-js" src="https://example\.test/x/i/js/dist/hooks\.js"></script>#', $v214Out )
+	&& 1 === preg_match( '#<script id="wp-i18n-js" src="https://example\.test/x/i/js/dist/i18n\.js"></script>#', $v214Out )
+	&& 1 === preg_match( '#<script id="wp-i18n-js-after">wp\.i18n\.setLocaleData#', $v214Out )
+);
+check(
+	'v2.1.4/js: keeps defer on virtual-URL UI handles (faq-accordion, factory-lightbox, whatsapp-widget) and includes [onclick]/[class*=faq-trigger] in runtime capture',
+	1 === preg_match( '#<script defer id="child-theme-faq-accordion-js" src=#', $v214Out )
+	&& 1 === preg_match( '#<script defer id="child-theme-factory-lightbox-js" src=#', $v214Out )
+	&& 1 === preg_match( '#<script defer id="child-theme-whatsapp-widget-js" src=#', $v214Out )
+	&& false !== strpos( $v214Out, '[onclick]' )
+	&& false !== strpos( $v214Out, '[class*=faq-trigger]' )
 );
 
 // Clean up all M1 test globals before end-of-suite serve-test.php seed.
