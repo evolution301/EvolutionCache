@@ -100,7 +100,35 @@ final class KeyNormalizer {
 		'et_fb'                       => true,
 		'bricks'                      => true,
 		'vc_editable'                 => true,
+		'noec'                        => true,
 	);
+
+	/**
+	 * Check whether a query string explicitly requests raw uncached/unoptimized
+	 * diagnostic passthrough via `?noec=1` (or bare `?noec`).
+	 */
+	public static function isNoecQuery( string $query ): bool {
+		if ( '' === $query ) {
+			return false;
+		}
+		if ( 1 === preg_match( '/(^|&)noec(?:=|&|$)/i', $query ) ) {
+			return true;
+		}
+		foreach ( explode( '&', $query ) as $pair ) {
+			if ( '' === $pair ) {
+				continue;
+			}
+			$eqPos = strpos( $pair, '=' );
+			$rawK  = ( false === $eqPos ) ? $pair : substr( $pair, 0, $eqPos );
+			$kDec  = strtolower( rawurldecode( $rawK ) );
+			$brPos = strpos( $kDec, '[' );
+			$kBase = ( false === $brPos ) ? $kDec : substr( $kDec, 0, $brPos );
+			if ( 'noec' === $kBase ) {
+				return true;
+			}
+		}
+		return false;
+	}
 
 	/**
 	 * Detect scheme consistently behind reverse proxies & Cloudflare Flexible SSL.

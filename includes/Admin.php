@@ -73,6 +73,9 @@ final class Admin {
 		add_action( 'admin_post_feathercache_purge_current', array( __CLASS__, 'handlePurgeCurrent' ) );
 		add_action( 'admin_post_feathercache_regen_key', array( __CLASS__, 'handleRegenKey' ) );
 		add_action( 'admin_post_feathercache_reset', array( __CLASS__, 'handleReset' ) );
+		add_action( 'admin_post_feathercache_apply_preset', array( __CLASS__, 'handleApplyPreset' ) );
+		add_action( 'admin_post_feathercache_safe_mode', array( __CLASS__, 'handleSafeMode' ) );
+		add_action( 'admin_post_feathercache_restore_snapshot', array( __CLASS__, 'handleRestoreSnapshot' ) );
 		add_action( 'admin_post_feathercache_check_update', array( __CLASS__, 'handleCheckUpdate' ) );
 		add_action( 'admin_post_feathercache_toggle_autoupdate', array( __CLASS__, 'handleToggleAutoUpdate' ) );
 
@@ -91,6 +94,9 @@ final class Admin {
 			wp_add_inline_style(
 				'admin-bar',
 				'#wpadminbar #wp-admin-bar-evolutioncache > .ab-item .ab-icon::before{content:"\\f311";top:2px}'
+				. '#wpadminbar #wp-admin-bar-evolutioncache.ec-ab-safe > .ab-item{background:#b45309 !important;color:#fff !important}'
+				. '#wpadminbar #wp-admin-bar-evolutioncache.ec-ab-safe > .ab-item .ab-icon::before{color:#fde68a !important}'
+				. '#wpadminbar #wp-admin-bar-evolutioncache-safe-mode > .ab-item{color:#fbbf24 !important;font-weight:600}'
 			);
 		}
 	}
@@ -205,6 +211,11 @@ final class Admin {
 			return;
 		}
 
+		// If the admin manually re-enabled optimizations while Safe Mode was active, clear the safe-mode flag.
+		if ( Options::isSafeMode() && 'cache_only' !== Options::detectPreset( $newValue ) ) {
+			Options::clearSafeModeFlag();
+		}
+
 		// Compare effective values against Options::defaults() so legacy installs missing newly added
 		// option keys never suffer a false-positive full cache flush when saving unrelated settings.
 		$defaults = Options::defaults();
@@ -245,18 +256,33 @@ final class Admin {
 			return;
 		}
 
+		$isSafe = Options::isSafeMode();
 		$bar->add_node(
 			array(
 				'id'    => 'evolutioncache',
-				'title' => '<span class="ab-icon dashicons-before" aria-hidden="true"></span><span class="ab-label">EvolutionCache</span>',
+				'title' => '<span class="ab-icon dashicons-before" aria-hidden="true"></span><span class="ab-label">' . ( $isSafe ? 'EvolutionCache · 安全模式' : 'EvolutionCache' ) . '</span>',
 				'href'  => admin_url( 'admin.php?page=' . self::PAGE ),
 				'meta'  => array(
-					'title' => 'EvolutionCache 缓存管理',
+					'title' => $isSafe ? 'EvolutionCache（当前处于紧急安全模式）' : 'EvolutionCache 缓存管理',
+					'class' => $isSafe ? 'ec-ab-safe' : '',
 				),
 			)
 		);
 
-		// Frontend-only: one-click purge for the current page.
+		// Emergency Safe Mode toggle (1-click pure-cache stopgap / snapshot restore).
+		$bar->add_node(
+			array(
+				'id'     => 'evolutioncache-safe-mode',
+				'parent' => 'evolutioncache',
+				'title'  => $isSafe ? '退出安全模式（恢复原配置）' : '紧急安全模式（纯缓存止血）',
+				'href'   => wp_nonce_url(
+					admin_url( 'admin-post.php?action=feathercache_safe_mode&mode=' . ( $isSafe ? 'off' : 'on' ) ),
+					'feathercache_safe_mode'
+				),
+			)
+		);
+
+		// Frontend-only: one-click purge for the current page + raw ?noec=1 comparison preview.
 		if ( ! is_admin() ) {
 			$reqUri = isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '/';
 			$path   = (string) wp_parse_url( $reqUri, PHP_URL_PATH );
@@ -276,6 +302,20 @@ final class Admin {
 							admin_url( 'admin-post.php' )
 						),
 						'feathercache_purge_current'
+					),
+				)
+			);
+
+			$noecUrl = add_query_arg( 'noec', '1', Dropin::canonicalHomeUrl( $path ) );
+			$bar->add_node(
+				array(
+					'id'     => 'evolutioncache-noec-preview',
+					'parent' => 'evolutioncache',
+					'title'  => '原样无优化对比 (?noec=1)',
+					'href'   => $noecUrl,
+					'meta'   => array(
+						'target' => '_blank',
+						'rel'    => 'noopener noreferrer',
 					),
 				)
 			);
@@ -547,6 +587,164 @@ final class Admin {
 	}
 
 	/**
+	 * Apply one of the 3 curated presets (turbo | balanced | cache_only) with automatic pre-change snapshot.
+	 */
+	public static function handleApplyPreset(): void {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Permission denied.', 'feathercache' ) );
+		}
+		if ( 'POST' !== strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) ) {
+			wp_die( esc_html__( 'Method not allowed.', 'feathercache' ), '', array( 'response' => 405 ) );
+		}
+		check_admin_referer( 'feathercache_apply_preset' );
+
+		$preset = isset( $_POST['ec_preset'] ) ? sanitize_key( wp_unslash( $_POST['ec_preset'] ) ) : '';
+		$prev   = self::$suppressAutoFlush;
+		self::$suppressAutoFlush = true;
+		try {
+			$applied = Options::applyPreset( $preset, true, 'admin_preset_' . $preset );
+		} finally {
+			self::$suppressAutoFlush = $prev;
+		}
+
+		if ( null === $applied ) {
+			wp_safe_redirect(
+				add_query_arg(
+					array(
+						'page'   => self::PAGE,
+						'tab'    => self::requestedTabFromPost(),
+						'fc-msg' => 'preset_invalid',
+					),
+					admin_url( 'admin.php' )
+				)
+			);
+			exit;
+		}
+
+		CacheStore::flush( false );
+		Dropin::writeConfig();
+		Dropin::ensureRuntime( true );
+		Warmer::syncSchedule();
+
+		wp_safe_redirect(
+			add_query_arg(
+				array(
+					'page'   => self::PAGE,
+					'tab'    => self::requestedTabFromPost(),
+					'fc-msg' => 'preset_' . $preset,
+				),
+				admin_url( 'admin.php' )
+			)
+		);
+		exit;
+	}
+
+	/**
+	 * Toggle Emergency Safe Mode (1-click pure cache_only stopgap with snapshot restore).
+	 * Supports both POST (dashboard) and nonce-guarded GET (WP Admin Bar dropdown).
+	 */
+	public static function handleSafeMode(): void {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Permission denied.', 'feathercache' ) );
+		}
+		check_admin_referer( 'feathercache_safe_mode' );
+
+		$mode = isset( $_REQUEST['mode'] ) ? sanitize_key( wp_unslash( $_REQUEST['mode'] ) ) : 'on';
+		$prev = self::$suppressAutoFlush;
+		self::$suppressAutoFlush = true;
+		try {
+			if ( 'off' === $mode ) {
+				Options::exitSafeMode();
+			} else {
+				Options::enterSafeMode( 'safe_mode' );
+			}
+		} finally {
+			self::$suppressAutoFlush = $prev;
+		}
+
+		CacheStore::flush( false );
+		Dropin::writeConfig();
+		Dropin::ensureRuntime( true );
+		Warmer::syncSchedule();
+
+		$referer = wp_get_referer();
+		$isOwn   = is_string( $referer ) && false !== strpos( $referer, 'page=' . self::PAGE );
+		if ( is_string( $referer ) && '' !== $referer && ! $isOwn ) {
+			self::setUserToast(
+				'off' === $mode
+					? 'EvolutionCache：已退出安全模式，原优化配置已恢复并清空旧缓存。'
+					: 'EvolutionCache：已进入紧急安全模式（纯静态缓存、零前端改写），旧缓存已清空。'
+			);
+			wp_safe_redirect( $referer );
+			exit;
+		}
+
+		wp_safe_redirect(
+			add_query_arg(
+				array(
+					'page'   => self::PAGE,
+					'tab'    => self::requestedTabFromPost(),
+					'fc-msg' => 'off' === $mode ? 'safe_off' : 'safe_on',
+				),
+				admin_url( 'admin.php' )
+			)
+		);
+		exit;
+	}
+
+	/**
+	 * Restore the most recent saved settings snapshot (preserves current API key).
+	 */
+	public static function handleRestoreSnapshot(): void {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Permission denied.', 'feathercache' ) );
+		}
+		if ( 'POST' !== strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) ) {
+			wp_die( esc_html__( 'Method not allowed.', 'feathercache' ), '', array( 'response' => 405 ) );
+		}
+		check_admin_referer( 'feathercache_restore_snapshot' );
+
+		$prev = self::$suppressAutoFlush;
+		self::$suppressAutoFlush = true;
+		try {
+			$restored = Options::restoreSnapshot();
+		} finally {
+			self::$suppressAutoFlush = $prev;
+		}
+
+		if ( null === $restored ) {
+			wp_safe_redirect(
+				add_query_arg(
+					array(
+						'page'   => self::PAGE,
+						'tab'    => self::requestedTabFromPost(),
+						'fc-msg' => 'snapshot_empty',
+					),
+					admin_url( 'admin.php' )
+				)
+			);
+			exit;
+		}
+
+		CacheStore::flush( false );
+		Dropin::writeConfig();
+		Dropin::ensureRuntime( true );
+		Warmer::syncSchedule();
+
+		wp_safe_redirect(
+			add_query_arg(
+				array(
+					'page'   => self::PAGE,
+					'tab'    => self::requestedTabFromPost(),
+					'fc-msg' => 'snapshot_restored',
+				),
+				admin_url( 'admin.php' )
+			)
+		);
+		exit;
+	}
+
+	/**
 	 * Reset settings to v2.0 dual-100 defaults while preserving the existing API key.
 	 */
 	public static function handleReset(): void {
@@ -559,6 +757,7 @@ final class Admin {
 		check_admin_referer( 'feathercache_reset' );
 
 		$apiKey             = Options::ensureApiKey();
+		Options::saveSnapshot( 'before_reset' );
 		$defaults           = Options::defaults();
 		$defaults['api_key'] = $apiKey;
 
@@ -566,6 +765,7 @@ final class Admin {
 		remove_action( 'update_option_' . Options::OPT, array( __CLASS__, 'onSettingsUpdated' ), 10 );
 		update_option( Options::OPT, $defaults, false );
 		add_action( 'update_option_' . Options::OPT, array( __CLASS__, 'onSettingsUpdated' ), 10, 2 );
+		Options::clearSafeModeFlag();
 
 		CacheStore::flush( false );
 		Dropin::writeConfig();
@@ -706,15 +906,24 @@ final class Admin {
 
 		$lastFlsh  = (int) get_option( 'feathercache_last_flush' );
 		$lastWarm  = (int) get_option( 'feathercache_last_warm' );
-		$dropinOk  = Dropin::isOurs();
-		$foreign   = Dropin::foreignDropinExists();
-		$wpCache   = defined( 'WP_CACHE' ) && true === constant( 'WP_CACHE' );
-		$brAvail   = function_exists( 'brotli_compress' );
-		$lsDetect  = ServerBridge::isLiteSpeed();
-		$activeTab = self::currentTab();
+		$dropinOk     = Dropin::isOurs();
+		$foreign      = Dropin::foreignDropinExists();
+		$wpCache      = defined( 'WP_CACHE' ) && true === constant( 'WP_CACHE' );
+		$brAvail      = function_exists( 'brotli_compress' );
+		$lsDetect     = ServerBridge::isLiteSpeed();
+		$activeTab    = self::currentTab();
+		$activePreset = Options::detectPreset( $s );
+		$presets      = Options::presets();
+		$isSafeMode   = Options::isSafeMode();
+		$snapshot     = Options::getSnapshot();
+		$homeUrl      = Dropin::canonicalHomeUrl( '/' );
+		$noecHomeUrl  = add_query_arg( 'noec', '1', $homeUrl );
 
-		// 5-state live status pill.
-		if ( $foreign ) {
+		// 6-state live status pill.
+		if ( $isSafeMode ) {
+			$pillClass = 'ec-pill--warn';
+			$pillLabel = '紧急安全模式 · 纯净缓存';
+		} elseif ( $foreign ) {
 			$pillClass = 'ec-pill--err';
 			$pillLabel = 'Drop-in 冲突';
 		} elseif ( empty( $s['page_cache'] ) ) {
@@ -782,16 +991,36 @@ final class Admin {
 		$curlSnippet = "KEY=\"YOUR_EVOLUTIONCACHE_API_KEY\"\n"
 			. "# 1. 健康状态体检\n"
 			. 'curl -s -H "X-EvolutionCache-Key: $KEY" ' . $restStatus . "\n\n"
-			. "# 2. 精准清除指定页面（自动覆盖多语种与分页变体）\n"
-			. 'curl -s -X POST -H "X-EvolutionCache-Key: $KEY" -H "Content-Type: application/json" -d \'{"urls":["/","/ar/"],"soft":false}\' ' . $restPurge . "\n\n"
-			. "# 3. 启动断点游标预热\n"
-			. 'curl -s -X POST -H "X-EvolutionCache-Key: $KEY" -H "Content-Type: application/json" -d \'{"limit":100,"reset":true}\' ' . $restWarm;
+			. "# 2. AI 增量追加排除白名单（自动快照、自动清缓、绝不覆盖原有名单）\n"
+			. 'curl -s -X POST -H "X-EvolutionCache-Key: $KEY" -H "Content-Type: application/json" -d \'{"append":{"js_delay_exclude":["swiper"]}}\' ' . $restSett . "\n\n"
+			. "# 3. 一键紧急安全模式 / 撤回上次修改\n"
+			. 'curl -s -X POST -H "X-EvolutionCache-Key: $KEY" -H "Content-Type: application/json" -d \'{"safe_mode":true}\' ' . $restSett . "\n"
+			. 'curl -s -X POST -H "X-EvolutionCache-Key: $KEY" -H "Content-Type: application/json" -d \'{"rollback":true}\' ' . $restSett . "\n\n"
+			. "# 4. 精准清除指定页面（自动覆盖多语种与分页变体）\n"
+			. 'curl -s -X POST -H "X-EvolutionCache-Key: $KEY" -H "Content-Type: application/json" -d \'{"urls":["/","/ar/"],"soft":false}\' ' . $restPurge;
 
 		$cliSnippet = "wp evolutioncache status\n"
+			. "wp evolutioncache preset balanced        # 一键切稳健兼容 (turbo|balanced|cache_only)\n"
+			. "wp evolutioncache safe-mode on           # 紧急安全模式 (on|off)\n"
+			. "wp evolutioncache rollback               # 撤销上次配置快照\n"
 			. "wp evolutioncache purge / /ar/ [--soft]\n"
 			. "wp evolutioncache flush [--assets]\n"
 			. "wp evolutioncache warm --limit=200 --budget=0 --reset\n"
 			. 'wp evolutioncache config';
+
+		$aiPromptSnippet = "请帮我排查并修复 WordPress 站点（" . $homeUrl . "）在开启 EvolutionCache 缓存插件后的页面异常。\n\n"
+			. "【问题现象】（请把你遇到的具体页面和故障写在这里，例如：产品页点击图片不弹画册 / 手机端首页排版错位）\n\n"
+			. "【EvolutionCache 管理接口】\n"
+			. "- 鉴权 Header: X-EvolutionCache-Key: YOUR_EVOLUTIONCACHE_API_KEY\n"
+			. "- 查状态: GET " . $restStatus . "\n"
+			. "- 读配置: GET " . $restSett . "\n"
+			. "- 改配置: POST " . $restSett . " (支持 append/remove 增量白名单、preset: turbo|balanced|cache_only、safe_mode: true|false、rollback: true)\n"
+			. "- 精准清缓: POST " . $restPurge . " (body: {\"urls\":[\"/问题路径/\"]})\n\n"
+			. "【请严格按以下 4 步执行】\n"
+			. "1. 先对比「问题页 URL」与「问题页 URL?noec=1」（?noec=1 会彻底跳过缓存与所有 JS/CSS/图片优化），确认是否是 EvolutionCache 引起的，并定位具体冲突的脚本/样式/标签。\n"
+			. "2. 优先最小范围精准修复：用 POST /settings 的 append 仅将冲突关键词追加到 js_delay_exclude、css_exclude 或 exclude_urls，尽量保住整站极速双 100 配置。\n"
+			. "3. 如需临时止血，可先发 {\"preset\":\"balanced\"} 或 {\"safe_mode\":true}；任何改动都会自动保留快照，发 {\"rollback\":true} 即可还原。\n"
+			. "4. 修改后清缓并再次访问干净 URL 实测验证，最后用中文告诉我改了哪一项、验证结果如何。";
 
 		$nginxSnippet = "# 阻止直接访问缓存目录；assets/ 内嵌正则阻断隐藏文件(.htaccess)与 .php 源码泄漏\n"
 			. "location ^~ /wp-content/cache/feathercache/assets/ {\n"
@@ -847,6 +1076,15 @@ final class Admin {
 							<span>立即预热</span>
 						</button>
 					</form>
+					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
+						<input type="hidden" name="action" value="feathercache_safe_mode">
+						<input type="hidden" name="mode" value="<?php echo $isSafeMode ? 'off' : 'on'; ?>">
+						<input type="hidden" name="ec_tab" value="<?php echo esc_attr( $activeTab ); ?>">
+						<?php wp_nonce_field( 'feathercache_safe_mode' ); ?>
+						<button type="submit" class="button ec-btn <?php echo $isSafeMode ? 'ec-btn-ok' : 'ec-btn-warn'; ?>">
+							<span><?php echo $isSafeMode ? '退出安全模式' : '紧急安全模式'; ?></span>
+						</button>
+					</form>
 				</div>
 			</header>
 
@@ -857,6 +1095,25 @@ final class Admin {
 				settings_errors();
 			}
 			?>
+
+			<?php if ( $isSafeMode ) : ?>
+				<div class="ec-safe-alert" role="alert">
+					<div class="ec-safe-alert-copy">
+						<strong>当前处于紧急安全模式（纯净缓存）</strong>
+						<p>已暂停全部 JS / CSS / 图片前端改写，仅保留静态整页缓存与 Brotli/Gzip 加速，确保页面 100% 正常可用。排查完毕后可一键还原之前配置。</p>
+					</div>
+					<div class="ec-safe-alert-actions">
+						<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
+							<input type="hidden" name="action" value="feathercache_safe_mode">
+							<input type="hidden" name="mode" value="off">
+							<input type="hidden" name="ec_tab" value="<?php echo esc_attr( $activeTab ); ?>">
+							<?php wp_nonce_field( 'feathercache_safe_mode' ); ?>
+							<button type="submit" class="button button-primary ec-btn">一键恢复之前配置</button>
+						</form>
+						<button type="button" class="button ec-btn" data-ec-jump-tab="ai">交给 AI 精修</button>
+					</div>
+				</div>
+			<?php endif; ?>
 
 			<?php if ( null !== $banner ) : ?>
 				<div class="ec-banner ec-banner--<?php echo esc_attr( $banner['type'] ); ?>" role="status">
@@ -999,15 +1256,15 @@ final class Admin {
 				<div class="ec-tablist" role="tablist" aria-label="EvolutionCache 功能导航">
 					<button type="button" role="tab" id="ec-tab-overview" aria-controls="ec-panel-overview" class="ec-tab" data-ec-tab="overview" aria-selected="<?php echo 'overview' === $activeTab ? 'true' : 'false'; ?>" tabindex="<?php echo 'overview' === $activeTab ? '0' : '-1'; ?>">
 						<svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M3 3h6v6H3V3zm8 0h6v6h-6V3zM3 11h6v6H3v-6zm8 0h6v6h-6v-6z"/></svg>
-						<span>总览与维护</span>
+						<span>总览与快速控制</span>
 					</button>
 					<button type="button" role="tab" id="ec-tab-cache" aria-controls="ec-panel-cache" class="ec-tab" data-ec-tab="cache" aria-selected="<?php echo 'cache' === $activeTab ? 'true' : 'false'; ?>" tabindex="<?php echo 'cache' === $activeTab ? '0' : '-1'; ?>">
 						<svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M10 2C5.6 2 2 3.6 2 5.5v9C2 16.4 5.6 18 10 18s8-1.6 8-3.5v-9C18 3.6 14.4 2 10 2zm0 2c3.5 0 6 1.1 6 1.5S13.5 7 10 7 4 5.9 4 5.5 6.5 4 10 4zm0 12c-3.5 0-6-1.1-6-1.5V12c1.5.9 3.6 1.3 6 1.3s4.5-.4 6-1.3v2.5c0 .4-2.5 1.5-6 1.5z"/></svg>
-						<span>缓存与交付</span>
+						<span>缓存与排除</span>
 					</button>
 					<button type="button" role="tab" id="ec-tab-frontend" aria-controls="ec-panel-frontend" class="ec-tab" data-ec-tab="frontend" aria-selected="<?php echo 'frontend' === $activeTab ? 'true' : 'false'; ?>" tabindex="<?php echo 'frontend' === $activeTab ? '0' : '-1'; ?>">
 						<svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M11.6 1.5L4.2 10.6h4.9L7.9 18.5l7.9-9.7h-4.9l.7-7.3z"/></svg>
-						<span>前端双 100 优化</span>
+						<span>加速开关与白名单</span>
 					</button>
 					<button type="button" role="tab" id="ec-tab-ai" aria-controls="ec-panel-ai" class="ec-tab" data-ec-tab="ai" aria-selected="<?php echo 'ai' === $activeTab ? 'true' : 'false'; ?>" tabindex="<?php echo 'ai' === $activeTab ? '0' : '-1'; ?>">
 						<svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M6.3 5.3L1.6 10l4.7 4.7 1.4-1.4L4.4 10l3.3-3.3-1.4-1.4zm7.4 0l-1.4 1.4L15.6 10l-3.3 3.3 1.4 1.4 4.7-4.7-4.7-4.7zM11.4 3l-2.8 14h2l2.8-14h-2z"/></svg>
@@ -1016,15 +1273,119 @@ final class Admin {
 				</div>
 			</div>
 
-			<!-- ==================== TAB 1: OVERVIEW ==================== -->
+			<!-- ==================== TAB 1: OVERVIEW & QUICK CONTROL ==================== -->
 			<section role="tabpanel" id="ec-panel-overview" aria-labelledby="ec-tab-overview" data-ec-panel="overview" aria-hidden="<?php echo 'overview' === $activeTab ? 'false' : 'true'; ?>" class="ec-stack <?php echo 'overview' === $activeTab ? '' : 'ec-panel-hidden'; ?>">
+				<!-- Card 1A: 3-Tier One-Click Presets & Emergency Stopgap -->
+				<div class="ec-card">
+					<div class="ec-card-head">
+						<div>
+							<h2 class="ec-card-title">一键性能档位与紧急止血</h2>
+							<p class="ec-card-desc">不懂技术无需逐项点开关：直接按站点情况三选一；切换前自动保存快照，原有排除名单与 API 密钥绝不丢失。</p>
+						</div>
+						<span class="ec-pill <?php echo 'turbo' === $activePreset ? 'ec-pill--ok' : ( 'cache_only' === $activePreset ? 'ec-pill--warn' : 'ec-pill--info' ); ?>">
+							<span class="ec-pill-dot" aria-hidden="true"></span>
+							<?php
+							$presetLabels = array(
+								'turbo'      => '当前：极速双 100',
+								'balanced'   => '当前：稳健兼容',
+								'cache_only' => '当前：纯净缓存',
+								'custom'     => '当前：自定义微调',
+							);
+							echo esc_html( $presetLabels[ $activePreset ] ?? '自定义微调' );
+							?>
+						</span>
+					</div>
+					<div class="ec-card-body">
+						<div class="ec-preset-grid">
+							<?php foreach ( $presets as $pSlug => $pMeta ) : ?>
+								<?php $isCurrent = ( $activePreset === $pSlug ); ?>
+								<div class="ec-preset-card <?php echo $isCurrent ? 'is-active' : ''; ?> ec-preset-card--<?php echo esc_attr( $pSlug ); ?>">
+									<div class="ec-preset-head">
+										<span class="ec-preset-title"><?php echo esc_html( $pMeta['label'] ); ?></span>
+										<span class="ec-preset-badge <?php echo $isCurrent ? 'is-active' : ''; ?>">
+											<?php echo esc_html( $isCurrent ? '当前生效' : $pMeta['badge'] ); ?>
+										</span>
+									</div>
+									<p class="ec-preset-desc"><?php echo esc_html( $pMeta['desc'] ); ?></p>
+									<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-preset-form">
+										<input type="hidden" name="action" value="feathercache_apply_preset">
+										<input type="hidden" name="ec_preset" value="<?php echo esc_attr( $pSlug ); ?>">
+										<input type="hidden" name="ec_tab" value="overview">
+										<?php wp_nonce_field( 'feathercache_apply_preset' ); ?>
+										<button type="submit" class="button <?php echo $isCurrent ? 'ec-btn' : ( 'turbo' === $pSlug ? 'button-primary ec-btn' : 'ec-btn' ); ?>" <?php disabled( $isCurrent ); ?>>
+											<?php echo $isCurrent ? '正在使用此档位' : '切换为此档位'; ?>
+										</button>
+									</form>
+								</div>
+							<?php endforeach; ?>
+						</div>
+
+						<div class="ec-preset-footer">
+							<div class="ec-action-bar">
+								<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
+									<input type="hidden" name="action" value="feathercache_safe_mode">
+									<input type="hidden" name="mode" value="<?php echo $isSafeMode ? 'off' : 'on'; ?>">
+									<input type="hidden" name="ec_tab" value="overview">
+									<?php wp_nonce_field( 'feathercache_safe_mode' ); ?>
+									<button type="submit" class="button ec-btn <?php echo $isSafeMode ? 'ec-btn-ok' : 'ec-btn-warn'; ?>">
+										<?php echo $isSafeMode ? '退出紧急安全模式（恢复快照）' : '一键紧急安全模式（纯缓存止血）'; ?>
+									</button>
+								</form>
+
+								<?php if ( null !== $snapshot ) : ?>
+									<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
+										<input type="hidden" name="action" value="feathercache_restore_snapshot">
+										<input type="hidden" name="ec_tab" value="overview">
+										<?php wp_nonce_field( 'feathercache_restore_snapshot' ); ?>
+										<button type="submit" class="button ec-btn">
+											撤销上次修改（恢复 <?php echo esc_html( ! empty( $snapshot['saved_at'] ) ? date_i18n( 'H:i', (int) $snapshot['saved_at'] ) : '快照' ); ?> 快照）
+										</button>
+									</form>
+								<?php endif; ?>
+
+								<a class="button ec-btn" href="<?php echo esc_url( $noecHomeUrl ); ?>" target="_blank" rel="noopener noreferrer">打开首页原样对比 (?noec=1)</a>
+							</div>
+						</div>
+					</div>
+				</div>
+
+				<!-- Card 1B: 3-Step Troubleshooting Quick Card -->
+				<div class="ec-card">
+					<div class="ec-card-head">
+						<div>
+							<h2 class="ec-card-title">页面显示或按钮异常？3 步快速排查</h2>
+							<p class="ec-card-desc">无需卸载插件，30 秒定位并保住整站高分。</p>
+						</div>
+						<button type="button" class="button button-small" data-ec-jump-tab="ai">复制 AI 排障指令</button>
+					</div>
+					<div class="ec-card-body">
+						<div class="ec-steps-grid">
+							<div class="ec-step-box">
+								<span class="ec-step-num">1</span>
+								<div class="ec-step-title">3 秒分清是不是缓存插件引起</div>
+								<p class="ec-step-desc">在异常页面网址末尾加上 <code>?noec=1</code> 打开（绕过全部缓存与 JS/CSS 优化）。加上后恢复正常 = 某项优化冲突；依然异常 = 主题或站点自身问题。</p>
+							</div>
+							<div class="ec-step-box">
+								<span class="ec-step-num">2</span>
+								<div class="ec-step-title">按症状 10 秒临时止血</div>
+								<p class="ec-step-desc">仅单页异常 → 加进「缓存与排除」；按钮/弹窗点不动 → 切<strong>稳健兼容</strong>或加 JS 白名单；排版错位 → 关 Critical CSS；急保询盘 → 点顶部<strong>紧急安全模式</strong>。</p>
+							</div>
+							<div class="ec-step-box">
+								<span class="ec-step-num">3</span>
+								<div class="ec-step-title">交给你的 AI 自动精准修复</div>
+								<p class="ec-step-desc">进入「AI 接管与开发者」一键复制排障提示词发给 Cursor / Claude / Codex，AI 会对比 <code>?noec=1</code> 自动写入精确白名单并清缓存验货，随时可一键撤销。</p>
+							</div>
+						</div>
+					</div>
+				</div>
+
 				<div class="ec-grid-2">
 					<!-- Precision URL Purge -->
 					<div class="ec-card">
 						<div class="ec-card-head">
 							<div>
 								<h2 class="ec-card-title">精准 URL 清除</h2>
-								<p class="ec-card-desc">仅失效指定路径及其分页 / 语种变体，避免误伤全站缓存（每行一条，最多 100 条）。</p>
+								<p class="ec-card-desc">改了某个页面想立刻生效时用，仅清除指定路径及其多语种变体（每行一条，最多 100 条）。</p>
 							</div>
 						</div>
 						<div class="ec-card-body">
@@ -1044,23 +1405,40 @@ final class Admin {
 						</div>
 					</div>
 
-					<!-- Maintenance & Timestamps -->
+					<!-- Maintenance & GitHub Auto-Update (unified compact card) -->
 					<div class="ec-card">
 						<div class="ec-card-head">
 							<div>
-								<h2 class="ec-card-title">缓存维护与默认配置</h2>
-								<p class="ec-card-desc">开箱即双 100 推荐配置；任何优化模块异常均自动回退原始 HTML。</p>
+								<h2 class="ec-card-title">缓存维护与自动更新</h2>
+								<p class="ec-card-desc">对接官方 GitHub Releases（零前台外连、零遥测）；任何优化异常自动 fail-open 回退原页面。</p>
 							</div>
+							<span class="ec-pill <?php echo ! empty( $updStatus['update_available'] ) ? 'ec-pill--warn' : ( ! empty( $updStatus['auto_update'] ) ? 'ec-pill--ok' : 'ec-pill--muted' ); ?>">
+								<span class="ec-pill-dot" aria-hidden="true"></span>
+								<?php
+								if ( ! empty( $updStatus['update_available'] ) ) {
+									echo esc_html( '发现新版 v' . $updStatus['latest'] );
+								} elseif ( ! empty( $updStatus['auto_update'] ) ) {
+									echo 'WP 自动更新开启';
+								} else {
+									echo '手动更新';
+								}
+								?>
+							</span>
 						</div>
 						<div class="ec-card-body">
 							<dl class="ec-meta-dl ec-num">
 								<div>
-									<dt>上次清空时间</dt>
-									<dd><?php echo esc_html( $lastFlsh ? date_i18n( 'Y-m-d H:i:s', $lastFlsh ) : '尚未清空' ); ?></dd>
+									<dt>上次清空 / 上次预热</dt>
+									<dd><?php echo esc_html( ( $lastFlsh ? date_i18n( 'm-d H:i', $lastFlsh ) : '未清空' ) . ' · ' . ( $lastWarm ? date_i18n( 'm-d H:i', $lastWarm ) : '未预热' ) ); ?></dd>
 								</div>
 								<div>
-									<dt>上次预热完成</dt>
-									<dd><?php echo esc_html( $lastWarm ? date_i18n( 'Y-m-d H:i:s', $lastWarm ) : '尚未预热' ); ?></dd>
+									<dt>版本与最新 Release</dt>
+									<dd>
+										v<?php echo esc_html( FEATHERCACHE_VERSION ); ?>
+										<?php if ( '' !== $updStatus['latest'] ) : ?>
+											/ 最新 v<?php echo esc_html( $updStatus['latest'] ); ?>
+										<?php endif; ?>
+									</dd>
 								</div>
 							</dl>
 
@@ -1073,135 +1451,89 @@ final class Admin {
 									<button type="submit" class="button ec-btn">清空缓存 + 优化资产</button>
 								</form>
 
+								<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
+									<input type="hidden" name="action" value="feathercache_check_update">
+									<input type="hidden" name="ec_tab" value="overview">
+									<?php wp_nonce_field( 'feathercache_check_update' ); ?>
+									<button type="submit" class="button ec-btn">检查更新</button>
+								</form>
+
+								<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
+									<input type="hidden" name="action" value="feathercache_toggle_autoupdate">
+									<input type="hidden" name="ec_tab" value="overview">
+									<input type="hidden" name="ec_autoupdate" value="<?php echo ! empty( $updStatus['auto_update'] ) ? '0' : '1'; ?>">
+									<?php wp_nonce_field( 'feathercache_toggle_autoupdate' ); ?>
+									<button type="submit" class="button <?php echo ! empty( $updStatus['auto_update'] ) ? 'ec-btn' : 'button-primary ec-btn'; ?>">
+										<?php echo ! empty( $updStatus['auto_update'] ) ? '关闭自动更新' : '开启自动更新'; ?>
+									</button>
+								</form>
+
 								<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form" data-ec-confirm="reset">
 									<input type="hidden" name="action" value="feathercache_reset">
 									<?php wp_nonce_field( 'feathercache_reset' ); ?>
-									<button type="submit" class="button ec-btn ec-btn-danger">恢复推荐默认配置</button>
+									<button type="submit" class="button ec-btn ec-btn-danger">恢复推荐默认</button>
 								</form>
+
+								<?php if ( ! empty( $updStatus['update_available'] ) ) : ?>
+									<a class="button button-primary ec-btn" href="<?php echo esc_url( admin_url( 'update-core.php' ) ); ?>">前往 WP 一键更新</a>
+								<?php endif; ?>
 							</div>
-							<p class="ec-field-help" style="margin-top:10px">「重置默认」会恢复所有缓存与前端优化参数为推荐值，并保留当前的 API 密钥。</p>
 						</div>
 					</div>
 				</div>
 
-				<!-- GitHub Releases Auto-Update Card -->
-				<div class="ec-card">
-					<div class="ec-card-head">
+				<!-- Active Optimization Matrix (collapsible so Overview stays calm) -->
+				<?php
+				$matrix = array(
+					array(
+						'name' => '整页静态缓存 + SWR',
+						'sub'  => '纯体分离 .br / .gz / .html · ' . ( 'smart' === $s['purge_mode'] ? '精准清除' : '全站清空' ),
+						'on'   => ! empty( $s['page_cache'] ),
+					),
+					array(
+						'name' => 'CSS Critical & 低优先级延迟',
+						'sub'  => '原位内联治理 · media="print" 异步 · 核心 RUCSS',
+						'on'   => ! empty( $s['css_minify'] ) || ! empty( $s['css_defer'] ) || ! empty( $s['css_auto_critical'] ),
+					),
+					array(
+						'name' => 'JavaScript 延迟执行引擎',
+						'sub'  => 'delay' === $s['js_mode'] ? '交互后按序重放（超时 ' . (int) $s['js_delay_timeout'] . 'ms）' : ( 'defer' === $s['js_mode'] ? '外链自动 Defer 模式' : '已关闭' ),
+						'on'   => 'off' !== $s['js_mode'],
+					),
+					array(
+						'name' => '智能 LCP 与 AVIF/WebP 队列',
+						'sub'  => 'Slot 1 Preload · 尺寸补齐 CLS=0 · 异步多断点转码',
+						'on'   => ! empty( $s['img_lcp'] ) || ! empty( $s['img_avif_webp'] ) || ! empty( $s['img_dimensions'] ),
+					),
+					array(
+						'name' => '字体治理与 Metric Override',
+						'sub'  => '按语种脚本过滤 Preload · 50 常用字体零请求回退表',
+						'on'   => ! empty( $s['fonts_preload'] ) || ! empty( $s['fonts_metric_override'] ),
+					),
+					array(
+						'name' => '首屏外 Section CV & WCAG 2.5.3',
+						'sub'  => 'content-visibility:auto 降 SI · 多语种无障碍标签补全',
+						'on'   => ! empty( $s['section_cv_auto'] ) || ! empty( $s['a11y_fix'] ),
+					),
+				);
+				$matrixOn = 0;
+				foreach ( $matrix as $mRow ) {
+					if ( ! empty( $mRow['on'] ) ) {
+						++$matrixOn;
+					}
+				}
+				?>
+				<details class="ec-card ec-advanced">
+					<summary class="ec-advanced-summary">
 						<div>
-							<h2 class="ec-card-title">GitHub 自动更新通道</h2>
-							<p class="ec-card-desc">直接对接官方 GitHub Releases（仅后台/定时任务检查，零前台外连、零遥测）；更新后自动清 OPcache、刷新 Drop-in 与页面缓存。</p>
+							<span class="ec-card-title">双 100 优化管线明细（当前已开启 <?php echo esc_html( (string) $matrixOn ); ?> / 6 项）</span>
+							<span class="ec-advanced-hint">点击展开查看 6 大引擎运行状态</span>
 						</div>
-						<span class="ec-pill <?php echo ! empty( $updStatus['update_available'] ) ? 'ec-pill--warn' : ( ! empty( $updStatus['auto_update'] ) ? 'ec-pill--ok' : 'ec-pill--muted' ); ?>">
-							<span class="ec-pill-dot" aria-hidden="true"></span>
-							<?php
-							if ( ! empty( $updStatus['update_available'] ) ) {
-								echo esc_html( '发现新版本 v' . $updStatus['latest'] );
-							} elseif ( ! empty( $updStatus['auto_update'] ) ) {
-								echo 'WP 自动更新已开启';
-							} else {
-								echo '手动更新模式';
-							}
-							?>
-						</span>
-					</div>
-					<div class="ec-card-body">
-						<dl class="ec-meta-dl ec-num">
-							<div>
-								<dt>当前安装版本</dt>
-								<dd>v<?php echo esc_html( FEATHERCACHE_VERSION ); ?></dd>
-							</div>
-							<div>
-								<dt>GitHub 最新 Release</dt>
-								<dd>
-									<?php if ( '' !== $updStatus['latest'] ) : ?>
-										v<?php echo esc_html( $updStatus['latest'] ); ?>
-									<?php elseif ( ! empty( $updStatus['error'] ) ) : ?>
-										检查暂不可达（稍后自动重试）
-									<?php else : ?>
-										尚未检查
-									<?php endif; ?>
-								</dd>
-							</div>
-							<div>
-								<dt>上次检查时间</dt>
-								<dd><?php echo esc_html( ! empty( $updStatus['checked_at'] ) ? date_i18n( 'Y-m-d H:i', (int) $updStatus['checked_at'] ) : '尚未执行' ); ?></dd>
-							</div>
-						</dl>
-
-						<div class="ec-action-bar">
-							<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
-								<input type="hidden" name="action" value="feathercache_check_update">
-								<input type="hidden" name="ec_tab" value="overview">
-								<?php wp_nonce_field( 'feathercache_check_update' ); ?>
-								<button type="submit" class="button ec-btn">立即检查更新</button>
-							</form>
-
-							<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
-								<input type="hidden" name="action" value="feathercache_toggle_autoupdate">
-								<input type="hidden" name="ec_tab" value="overview">
-								<input type="hidden" name="ec_autoupdate" value="<?php echo ! empty( $updStatus['auto_update'] ) ? '0' : '1'; ?>">
-								<?php wp_nonce_field( 'feathercache_toggle_autoupdate' ); ?>
-								<button type="submit" class="button <?php echo ! empty( $updStatus['auto_update'] ) ? 'ec-btn' : 'button-primary ec-btn-primary'; ?>">
-									<?php echo ! empty( $updStatus['auto_update'] ) ? '关闭 WP 自动更新' : '开启 WP 自动更新'; ?>
-								</button>
-							</form>
-
-							<?php if ( ! empty( $updStatus['update_available'] ) ) : ?>
-								<a class="button button-primary ec-btn-primary" href="<?php echo esc_url( admin_url( 'update-core.php' ) ); ?>">前往 WP 一键更新</a>
-							<?php endif; ?>
-						</div>
-					</div>
-				</div>
-
-				<!-- Active Optimization Matrix -->
-				<div class="ec-card">
-					<div class="ec-card-head">
-						<div>
-							<h2 class="ec-card-title">双 100 优化管线状态</h2>
-							<p class="ec-card-desc">按确定性顺序执行：HtmlContext → Fonts → CSS → Images → Embeds → Sections → A11y → JS → Head Slot 1/2/3。</p>
-						</div>
-						<div class="ec-action-bar">
-							<button type="button" class="button button-small" data-ec-jump-tab="cache">调整缓存规则</button>
-							<button type="button" class="button button-small" data-ec-jump-tab="frontend">调整前端优化</button>
-						</div>
-					</div>
+						<span class="ec-advanced-chevron" aria-hidden="true"></span>
+					</summary>
 					<div class="ec-card-body">
 						<div class="ec-matrix">
-							<?php
-							$matrix = array(
-								array(
-									'name' => '整页静态缓存 + SWR',
-									'sub'  => '纯体分离 .br / .gz / .html · ' . ( 'smart' === $s['purge_mode'] ? '精准清除' : '全站清空' ),
-									'on'   => ! empty( $s['page_cache'] ),
-								),
-								array(
-									'name' => 'CSS Critical & 低优先级延迟',
-									'sub'  => '原位内联治理 · media="print" 异步 · 核心 RUCSS',
-									'on'   => ! empty( $s['css_minify'] ) || ! empty( $s['css_defer'] ) || ! empty( $s['css_auto_critical'] ),
-								),
-								array(
-									'name' => 'JavaScript 延迟执行引擎',
-									'sub'  => 'delay' === $s['js_mode'] ? '交互后按序重放（超时 ' . (int) $s['js_delay_timeout'] . 'ms）' : ( 'defer' === $s['js_mode'] ? '外链自动 Defer 模式' : '已关闭' ),
-									'on'   => 'off' !== $s['js_mode'],
-								),
-								array(
-									'name' => '智能 LCP 与 AVIF/WebP 队列',
-									'sub'  => 'Slot 1 Preload · 尺寸补齐 CLS=0 · 异步多断点转码',
-									'on'   => ! empty( $s['img_lcp'] ) || ! empty( $s['img_avif_webp'] ) || ! empty( $s['img_dimensions'] ),
-								),
-								array(
-									'name' => '字体治理与 Metric Override',
-									'sub'  => '按语种脚本过滤 Preload · 50 常用字体零请求回退表',
-									'on'   => ! empty( $s['fonts_preload'] ) || ! empty( $s['fonts_metric_override'] ),
-								),
-								array(
-									'name' => '首屏外 Section CV & WCAG 2.5.3',
-									'sub'  => 'content-visibility:auto 降 SI · 多语种无障碍标签补全',
-									'on'   => ! empty( $s['section_cv_auto'] ) || ! empty( $s['a11y_fix'] ),
-								),
-							);
-							foreach ( $matrix as $row ) :
-								?>
+							<?php foreach ( $matrix as $row ) : ?>
 								<div class="ec-matrix-item">
 									<div>
 										<div class="ec-matrix-name"><?php echo esc_html( $row['name'] ); ?></div>
@@ -1213,250 +1545,287 @@ final class Admin {
 								</div>
 							<?php endforeach; ?>
 						</div>
+						<div class="ec-action-bar" style="margin-top:14px">
+							<button type="button" class="button button-small" data-ec-jump-tab="cache">调整缓存与排除</button>
+							<button type="button" class="button button-small" data-ec-jump-tab="frontend">调整加速开关与白名单</button>
+						</div>
 					</div>
-				</div>
+				</details>
 			</section>
 
 			<!-- ==================== SINGLE SETTINGS FORM WRAPPING TAB 2 (CACHE) + TAB 3 (FRONTEND) ==================== -->
 			<form id="ec-settings-form" method="post" action="options.php">
 				<?php settings_fields( 'feathercache' ); ?>
 
-				<!-- ==================== TAB 2: CACHE & DELIVERY ==================== -->
+				<!-- ==================== TAB 2: CACHE & EXCLUSIONS ==================== -->
 				<section role="tabpanel" id="ec-panel-cache" aria-labelledby="ec-tab-cache" data-ec-panel="cache" aria-hidden="<?php echo 'cache' === $activeTab ? 'false' : 'true'; ?>" class="ec-stack <?php echo 'cache' === $activeTab ? '' : 'ec-panel-hidden'; ?>">
-					<div class="ec-grid-2">
-						<!-- Card 2A: Core Cache & TTL -->
-						<div class="ec-card">
-							<div class="ec-card-head">
-								<div>
-									<h2 class="ec-card-title">核心缓存与生命周期</h2>
-									<p class="ec-card-desc">匿名访客经由独立 <code>advanced-cache.php</code> 直出，零 WordPress 启动开销。</p>
-								</div>
-							</div>
-							<div class="ec-field-list">
-								<?php
-								self::renderSwitchRow( 'page_cache', '启用整页静态缓存', '关闭时仅停用整页缓存，前端 CSS / JS / 图片优化仍独立运行。', $s );
-								self::renderNumberRow( 'cache_ttl', '缓存有效期 (TTL)', '默认 86,400 秒（24 小时）；发文章或改页面时会自动秒级精准清除，无需调短（300 – 2,592,000 秒）。', $s, 300, 2592000, '秒' );
-								self::renderNumberRow( 'cache_swr', 'SWR 过期宽限期', 'TTL 过期后立即返回旧页并后台静默重建，消除冷缓存 TTFB 尖峰（默认 86,400 秒；0 = 关闭）。', $s, 0, 604800, '秒' );
-								self::renderSwitchRow( 'mobile_cache', '移动端独立缓存视图', '按 <code>Sec-CH-UA-Mobile</code> / UA 拆分缓存。纯响应式站点建议保持关闭以节省一半磁盘与预热成本。', $s );
-								?>
-							</div>
-						</div>
-
-						<!-- Card 2B: Compression & Server Synergy -->
-						<div class="ec-card">
-							<div class="ec-card-head">
-								<div>
-									<h2 class="ec-card-title">预压缩与服务器协同</h2>
-									<p class="ec-card-desc">写入时离线压缩至最高等级，命中时直接 <code>readfile()</code> 零 CPU 输出。</p>
-								</div>
-							</div>
-							<div class="ec-field-list">
-								<?php
-								self::renderSwitchRow( 'gzip', 'Gzip (Level 9) 预压缩', '为每个缓存页面生成独立 <code>.html.gz</code> 纯体侧车文件。', $s );
-								self::renderSwitchRow( 'brotli', 'Brotli (Level 9) 预压缩', '当 PHP 安装 <code>ext-brotli</code> 时自动生成 <code>.html.br</code>（未安装时无感回退 Gzip）。', $s );
-								self::renderSwitchRow( 'litespeed_bridge', 'Hostinger / LiteSpeed 原生联动', '仅在 LiteSpeed 环境下输出 <code>X-LiteSpeed-Tag</code> 与按标签精准清除头。', $s );
-								self::renderSwitchRow( 'serve_header', '输出 X-FeatherCache 诊断头', '在响应头中标记 <code>HIT</code> / <code>HIT-304</code> / <code>STALE</code> / <code>MISS</code> 方便排查。', $s );
-								self::renderSwitchRow( 'minify_html', '安全压缩 HTML 空白与注释', '自动保护 <code>&lt;pre&gt;</code>、<code>&lt;textarea&gt;</code>、<code>&lt;script&gt;</code>、<code>&lt;style&gt;</code> 与 IE 条件注释。', $s );
-								?>
-							</div>
-						</div>
+					<div class="ec-guide-bar">
+						<span><strong>小白提示：</strong>绝大多数站点保持默认即可；只有某个页面不想被缓存（或单独出兼容问题）时，才需要把它填进右侧「排除缓存 URL」。</span>
 					</div>
 
 					<div class="ec-grid-2">
-						<!-- Card 2C: Purge Strategy -->
+						<!-- Card 2A: Everyday Cache Switches -->
 						<div class="ec-card">
 							<div class="ec-card-head">
 								<div>
-									<h2 class="ec-card-title">自动失效策略</h2>
-									<p class="ec-card-desc">文章、商品、评论或菜单变更时的缓存更新模式。</p>
+									<h2 class="ec-card-title">基础缓存开关（常用）</h2>
+									<p class="ec-card-desc">控制全站静态加速、发文章自动清缓与后台自动预热。</p>
 								</div>
 							</div>
 							<div class="ec-field-list">
-								<?php self::renderSwitchRow( 'purge_on_save', '内容更新时自动清缓存', '监听文章发布/删除、评论审核、分类变更、导航更新及 WooCommerce 库存变动。', $s ); ?>
+								<?php
+								self::renderSwitchRow( 'page_cache', '启用整页静态缓存', '把页面存成静态 HTML 极速直出（关闭后仅停用整页缓存，下方前端优化仍可独立运行）。', $s );
+								self::renderSwitchRow( 'purge_on_save', '发文章 / 改页面时自动刷新缓存', '自动监听文章发布、页面编辑、评论、菜单与 WooCommerce 库存变更。', $s );
+								self::renderSwitchRow( 'warmer_enabled', '后台自动预热（让首个访客也秒开）', '清缓存或到期后自动在后台无阻塞提前生成缓存，已缓存页面自动跳过。', $s );
+								self::renderSwitchRow( 'github_updates', '启用 GitHub Releases 新版检测', '仅在后台/定时任务检测官方仓库更新（前台访客零外连）。', $s );
+								?>
 							</div>
-							<div class="ec-radio-cards" role="radiogroup" aria-label="自动清除模式">
+						</div>
+
+						<!-- Card 2B: Page Exclusions & Purge Mode -->
+						<div class="ec-card">
+							<div class="ec-card-head">
+								<div>
+									<h2 class="ec-card-title">不缓存哪些页面？（单页异常排除区）</h2>
+									<p class="ec-card-desc">填入此处的路径将<strong>同时跳过整页缓存与全部 JS/CSS 优化</strong>，100% 原样直出。</p>
+								</div>
+							</div>
+							<?php
+							self::renderTextareaField( 'exclude_urls', '排除缓存 URL（每行一条）', '例如 <code>/checkout</code>、<code>/promo-page/</code> 或 <code>#正则#</code>。多语种站写 <code>/checkout</code> 会自动覆盖 <code>/ar/checkout/</code>。', $s, 4 );
+							?>
+							<div class="ec-radio-cards" role="radiogroup" aria-label="自动清除模式" style="border-block-start:1px solid #f0f0f1">
 								<label class="ec-radio-card <?php echo 'smart' === $s['purge_mode'] ? 'is-selected' : ''; ?>" for="ec-opt-purge_mode-smart">
 									<input type="radio" id="ec-opt-purge_mode-smart" name="<?php echo esc_attr( $opt ); ?>[purge_mode]" value="smart" <?php checked( 'smart', $s['purge_mode'] ); ?>>
 									<span>
 										<span class="ec-radio-card-title">精准清除 <span class="ec-rec-tag">推荐</span></span>
-										<span class="ec-radio-card-desc">仅清除受影响 URL、分页、归档与多语种前缀变体，命中率最大化。</span>
+										<span class="ec-radio-card-desc">改哪页只清哪页及关联归档/多语种，命中率最高。</span>
 									</span>
 								</label>
 								<label class="ec-radio-card <?php echo 'full' === $s['purge_mode'] ? 'is-selected' : ''; ?>" for="ec-opt-purge_mode-full">
 									<input type="radio" id="ec-opt-purge_mode-full" name="<?php echo esc_attr( $opt ); ?>[purge_mode]" value="full" <?php checked( 'full', $s['purge_mode'] ); ?>>
 									<span>
 										<span class="ec-radio-card-title">全站清空</span>
-										<span class="ec-radio-card-desc">任意内容变更即清空全部页面缓存（适合强联动的小站点）。</span>
+										<span class="ec-radio-card-desc">任意内容变更即清空全部页面缓存（适合强联动小站）。</span>
 									</span>
 								</label>
 							</div>
 						</div>
+					</div>
 
-						<!-- Card 2D: Warmer Schedule -->
-						<div class="ec-card">
-							<div class="ec-card-head">
-								<div>
-									<h2 class="ec-card-title">定时断点游标预热</h2>
-									<p class="ec-card-desc">支持 100 子 Sitemap、CDATA 与 <code>hreflang</code> 多语种，跳过磁盘已热页面。</p>
+					<!-- Advanced Cache & Server Settings (collapsed by default for beginners) -->
+					<details class="ec-card ec-advanced">
+						<summary class="ec-advanced-summary">
+							<div>
+								<span class="ec-card-title">高级底层设置（缓存时长 / 压缩 / 广告参数 / WP Hide 路径映射）</span>
+								<span class="ec-advanced-hint">已按 2026 最佳实践预调完毕 · 懂技术或有特殊需求再展开（13 项）</span>
+							</div>
+							<span class="ec-advanced-chevron" aria-hidden="true"></span>
+						</summary>
+						<div class="ec-advanced-body">
+							<div class="ec-grid-2">
+								<div class="ec-subcard">
+									<div class="ec-subcard-title">缓存时长与预热上限</div>
+									<div class="ec-field-list">
+										<?php
+										self::renderNumberRow( 'cache_ttl', '缓存有效期 (TTL)', '默认 86,400 秒（24 小时）；内容变更会自动秒级清除，无需调短（300 – 2,592,000 秒）。', $s, 300, 2592000, '秒' );
+										self::renderNumberRow( 'cache_swr', 'SWR 过期宽限期', 'TTL 过期后立即返回旧页并后台静默重建，消除冷缓存慢首字节（默认 86,400 秒；0 = 关闭）。', $s, 0, 604800, '秒' );
+										self::renderNumberRow( 'warmer_limit', '单轮自动预热页数上限', '每轮从 Sitemap 收集的最大 URL 数（默认 150，范围 0 – 500）。', $s, 0, 500, '页' );
+										self::renderSwitchRow( 'mobile_cache', '移动端独立缓存视图', '按设备拆分缓存。现代响应式站点请保持关闭以省一半磁盘与预热时间。', $s );
+										?>
+									</div>
+								</div>
+								<div class="ec-subcard">
+									<div class="ec-subcard-title">预压缩、服务器协同与诊断</div>
+									<div class="ec-field-list">
+										<?php
+										self::renderSwitchRow( 'gzip', 'Gzip (Level 9) 预压缩', '离线生成 <code>.html.gz</code> 纯体侧车文件，命中时零 CPU 直出。', $s );
+										self::renderSwitchRow( 'brotli', 'Brotli (Level 9) 预压缩', '当 PHP 安装 <code>ext-brotli</code> 时自动生成 <code>.html.br</code>（未安装时无感回退 Gzip）。', $s );
+										self::renderSwitchRow( 'litespeed_bridge', 'Hostinger / LiteSpeed 原生联动', '仅在 LiteSpeed 环境下输出 <code>X-LiteSpeed-Tag</code> 与按标签清除头。', $s );
+										self::renderSwitchRow( 'minify_html', '安全压缩 HTML 空白与注释', '自动保护 <code>&lt;pre&gt;</code>、<code>&lt;textarea&gt;</code>、<code>&lt;script&gt;</code>、<code>&lt;style&gt;</code>。', $s );
+										self::renderSwitchRow( 'serve_header', '输出 X-FeatherCache 诊断头', '在响应头中标记 <code>HIT</code> / <code>STALE</code> / <code>MISS</code> / <code>BYPASS (noec)</code>。', $s );
+										?>
+									</div>
 								</div>
 							</div>
-							<div class="ec-field-list">
-								<?php
-								self::renderSwitchRow( 'warmer_enabled', '启用后台自动预热与到期续热', '安装、清缓存或到期后自动在后台无阻塞连跑预热，未过期的页面秒跳不重爬。', $s );
-								self::renderNumberRow( 'warmer_limit', '单轮预热页数上限', '自动预热收集的最大 URL 数（默认 150，范围 0 – 500；手动触发在设为 0 时按 150 执行）。', $s, 0, 500, '页' );
-								self::renderSwitchRow( 'github_updates', '启用 GitHub Releases 更新检查', '每 6 小时仅在后台/定时任务检测官方仓库新版本并接入 WP 原生自动更新（前台请求零外连）。', $s );
-								?>
-							</div>
-						</div>
-					</div>
 
-					<!-- Card 2E: URL, Query, Cookie & Path Alias Rules -->
-					<div class="ec-card">
-						<div class="ec-card-head">
-							<div>
-								<h2 class="ec-card-title">URL 排除、参数归一化与路径映射</h2>
-								<p class="ec-card-desc">所有规则每行一条；规则字段完整保留 <code>%xx</code> 编码与 <code>=&gt;</code> 映射箭头。</p>
+							<div class="ec-subcard" style="margin-top:16px">
+								<div class="ec-subcard-title">高级 Cookie、查询参数与路径映射规则</div>
+								<div class="ec-grid-2 ec-grid-2--flush">
+									<div>
+										<?php
+										self::renderTextareaField( 'cookie_exclude', '额外绕过 Cookie 前缀', '命中前缀的访客跳过整页缓存（已内置登录态与非空 WooCommerce 购物车检测）。', $s, 3 );
+										self::renderTextareaField( 'custom_path_aliases', '自定义路径映射（WP Hide 等）', '格式：<code>/对外前缀/ =&gt; /wp-content/</code>，用于定位被隐藏路径改写的本地 CSS/图片。', $s, 3, '/assets/ => /wp-content/' );
+										?>
+									</div>
+									<div class="ec-split-col">
+										<?php
+										self::renderTextareaField( 'query_whitelist', '允许分键缓存的查询参数', '白名单内参数归一化参与缓存键，未知参数走动态渲染。', $s, 4 );
+										self::renderTextareaField( 'query_ignore', '忽略的营销 / 广告追踪参数', '支持尾缀 <code>*</code>（如 <code>utm_*</code>），已内置 Google/Meta/TikTok 全量广告参数。', $s, 5 );
+										?>
+									</div>
+								</div>
 							</div>
 						</div>
-						<div class="ec-grid-2 ec-grid-2--flush">
-							<div>
-								<?php
-								self::renderTextareaField( 'exclude_urls', '排除缓存 URL', '支持路径前缀（如 <code>/checkout</code>）或 <code>#正则#</code>，每行一条。', $s, 4 );
-								self::renderTextareaField( 'cookie_exclude', '额外绕过 Cookie 前缀', '命中前缀的访客跳过整页缓存（已内置登录态与非空 WooCommerce 购物车检测）。', $s, 3 );
-								self::renderTextareaField( 'custom_path_aliases', '自定义路径映射（WP Hide 等）', '格式：<code>/对外前缀/ =&gt; /wp-content/</code>，用于定位被隐藏路径改写的本地 CSS/图片文件。', $s, 3, '/assets/ => /wp-content/' );
-								?>
-							</div>
-							<div class="ec-split-col">
-								<?php
-								self::renderTextareaField( 'query_whitelist', '允许分键缓存的查询参数', '白名单内的参数会归一化排序参与缓存键，未知参数自动走动态渲染。', $s, 5 );
-								self::renderTextareaField( 'query_ignore', '忽略的营销 / 广告追踪参数', '支持尾缀 <code>*</code>（如 <code>utm_*</code>）。已内置 2026 Google / Meta / TikTok / LinkedIn 全量追踪参数。', $s, 6 );
-								?>
-							</div>
-						</div>
-					</div>
+					</details>
 				</section>
 
-				<!-- ==================== TAB 3: FRONTEND DUAL-100 ==================== -->
+				<!-- ==================== TAB 3: FRONTEND SWITCHES & WHITELISTS ==================== -->
 				<section role="tabpanel" id="ec-panel-frontend" aria-labelledby="ec-tab-frontend" data-ec-panel="frontend" aria-hidden="<?php echo 'frontend' === $activeTab ? 'false' : 'true'; ?>" class="ec-stack <?php echo 'frontend' === $activeTab ? '' : 'ec-panel-hidden'; ?>">
-					<!-- Card 3A: CSS Engine -->
-					<div class="ec-card">
-						<div class="ec-card-head">
-							<div>
-								<h2 class="ec-card-title">CSS 治理引擎</h2>
-								<p class="ec-card-desc">词法级 O(N) 压缩（完整保护 <code>calc()</code> / 原生嵌套 / <code>--tw-*: ;</code>），原位治理绝不破坏层叠与 RTL。</p>
-							</div>
-						</div>
-						<div class="ec-grid-2 ec-grid-2--flush">
-							<div class="ec-field-list">
-								<?php
-								self::renderSwitchRow( 'css_minify', '词法安全压缩本地样式表', '重写相对 <code>url()</code> 与 <code>@import</code> 路径，按内容哈希落盘至 <code>assets/</code>。', $s );
-								self::renderSwitchRow( 'css_defer', '非关键 CSS 低优先级异步加载', '使用 <code>media="print"</code> 切回原 media，不与 LCP 首屏图抢占慢速 4G 带宽。', $s );
-								self::renderSwitchRow( 'css_inline_optimize', '原位压缩并去重内联 &lt;style&gt;', '保持 <code>&lt;body&gt;</code> 内联样式原地位置不变，跨块去除重复 <code>@font-face</code> 与 <code>@keyframes</code>。', $s );
-								self::renderSwitchRow( 'css_auto_critical', '自动提取首屏 Critical CSS', '优先采用 REST 推送的 Mode B 关键 CSS；支持 Tailwind 转义类与桌面端 <code>@media</code>，超 20KB 自动 fail-open。', $s );
-								self::renderSwitchRow( 'css_rucss_core', '精简 WordPress 核心冗余样式', '按全页 DOM 指纹保守裁剪 <code>wp-block-library</code> / <code>classic-theme-styles</code> / <code>global-styles</code>。', $s );
-								self::renderSwitchRow( 'css_font_display', '补齐 @font-face font-display: swap', '消除 FOIT 白屏文字阻塞，自动补全前导分号防语法破损。', $s );
-								self::renderSwitchRow( 'no_trans_boot', '首屏渲染期短时防过渡抖动 (380B)', '首两帧禁用 CSS transition/animation，杜绝异步样式就绪瞬间触发 CLS 偏移。', $s );
-								?>
-							</div>
-							<div class="ec-split-col">
-								<?php
-								self::renderTextareaField( 'css_exclude', 'CSS 排除名单（保持同步阻塞加载）', '按 href 或 id 关键词匹配，每行一条。', $s, 4 );
-								self::renderTextareaField( 'critical_css', '手工全局 Critical CSS', '支持子代选择器 <code>&gt;</code> 与内联 SVG Data-URI（专用清洗器仅防护 <code>&lt;/style</code> 闭合注入，上限 64KB）。', $s, 9 );
-								?>
-							</div>
-						</div>
+					<div class="ec-guide-bar">
+						<span><strong>按排查高频排序：</strong>先看 ① <strong>JS 交互</strong>（按钮/弹窗/轮播），再看 ② <strong>CSS 排版</strong>，再看 ③ <strong>图片</strong>；低频专家参数已自动折叠。想整套切换档位？</span>
+						<button type="button" class="button button-small" data-ec-jump-tab="overview">回总览一键选档</button>
 					</div>
 
-					<!-- Card 3B: JavaScript Delay Engine -->
+					<!-- Priority 1: JavaScript Execution & Whitelist -->
 					<div class="ec-card">
 						<div class="ec-card-head">
 							<div>
-								<h2 class="ec-card-title">JavaScript 延迟执行引擎</h2>
-								<p class="ec-card-desc">原位改写 <code>type="text/ec-delay"</code>（零 <code>&lt;template&gt;</code>/<code>&lt;div&gt;</code> 包裹），跳过 <code>nomodule</code>，带单脚本防挂死超时保护。</p>
+								<h2 class="ec-card-title">1. JavaScript 脚本加速（按钮 / 弹窗 / 表单 / 轮播）</h2>
+								<p class="ec-card-desc">交互异常时最先看这里：把出问题的脚本关键词放进白名单，或临时切换为「仅外链 Defer」。</p>
 							</div>
 						</div>
 						<div class="ec-radio-cards" role="radiogroup" aria-label="JavaScript 加载模式">
 							<label class="ec-radio-card <?php echo 'delay' === $s['js_mode'] ? 'is-selected' : ''; ?>" for="ec-opt-js_mode-delay">
 								<input type="radio" id="ec-opt-js_mode-delay" name="<?php echo esc_attr( $opt ); ?>[js_mode]" value="delay" <?php checked( 'delay', $s['js_mode'] ); ?>>
 								<span>
-									<span class="ec-radio-card-title">交互后延迟执行 <span class="ec-rec-tag">推荐</span></span>
-									<span class="ec-radio-card-desc">TBT 直冲 0ms；按序执行并重放 <code>DOMContentLoaded</code> / <code>load</code> / 首次交互点击，排除脚本自动降级 <code>defer</code>。</span>
+									<span class="ec-radio-card-title">交互后延迟执行 <span class="ec-rec-tag">极速推荐</span></span>
+									<span class="ec-radio-card-desc">手机端分数最高（TBT 趋近 0ms）；用户首次滑动/点击即按序执行，自动保护常见菜单、切换器与 <code>onclick</code>。</span>
 								</span>
 							</label>
 							<label class="ec-radio-card <?php echo 'defer' === $s['js_mode'] ? 'is-selected' : ''; ?>" for="ec-opt-js_mode-defer">
 								<input type="radio" id="ec-opt-js_mode-defer" name="<?php echo esc_attr( $opt ); ?>[js_mode]" value="defer" <?php checked( 'defer', $s['js_mode'] ); ?>>
 								<span>
-									<span class="ec-radio-card-title">仅外链 Defer</span>
-									<span class="ec-radio-card-desc">为阻塞外链脚本补加 <code>defer</code>，尊重 <code>data-ec-keep</code> 与 <code>nomodule</code>。</span>
+									<span class="ec-radio-card-title">仅外链 Defer <span class="ec-rec-tag ec-rec-tag--info">稳健</span></span>
+									<span class="ec-radio-card-desc">不延迟脚本执行，仅给阻塞外链补 <code>defer</code>；老插件多、交互复杂时最稳。</span>
 								</span>
 							</label>
 							<label class="ec-radio-card <?php echo 'off' === $s['js_mode'] ? 'is-selected' : ''; ?>" for="ec-opt-js_mode-off">
 								<input type="radio" id="ec-opt-js_mode-off" name="<?php echo esc_attr( $opt ); ?>[js_mode]" value="off" <?php checked( 'off', $s['js_mode'] ); ?>>
 								<span>
-									<span class="ec-radio-card-title">关闭 JS 处理</span>
-									<span class="ec-radio-card-desc">原样保留所有 <code>&lt;script&gt;</code> 标签不做修改。</span>
+									<span class="ec-radio-card-title">关闭 JS 优化</span>
+									<span class="ec-radio-card-desc">100% 原样保留所有 <code>&lt;script&gt;</code> 标签不做修改。</span>
 								</span>
 							</label>
 						</div>
-						<div class="ec-field-list" style="border-block-start:1px solid #f0f0f1">
-							<?php
-							self::renderNumberRow( 'js_delay_timeout', '无交互超时兜底', '默认 12000ms（避开 Lighthouse 观测窗同时保障埋点上报）；设 <code>0</code> 为纯交互触发（不生成自动定时器）。', $s, 0, 30000, '毫秒', 100 );
-							?>
-						</div>
 						<div style="border-block-start:1px solid #f0f0f1">
 							<?php
-							self::renderTextareaField( 'js_delay_exclude', 'JS 延迟排除名单', '留空即所有非关键及统计脚本均延迟；支持匹配 <code>src</code> / <code>id</code> / 内联内容，命中的外链自动降级 <code>defer</code> 并连带保护 <code>*-js-extra</code>。', $s, 3 );
+							self::renderTextareaField( 'js_delay_exclude', 'JS 排除白名单（哪个插件交互失灵填这里）', '每行一个关键词（如 <code>swiper</code>、<code>wpforms</code>、<code>woocommerce</code>），支持匹配 <code>src</code> / <code>id</code> / 内联内容；命中的脚本自动降级 <code>defer</code> 并保护配套 <code>*-js-extra</code>。', $s, 3, "swiper\nwpforms" );
 							?>
 						</div>
-					</div>
-
-					<div class="ec-grid-2">
-						<!-- Card 3C: Images / LCP / Media -->
-						<div class="ec-card">
-							<div class="ec-card-head">
-								<div>
-									<h2 class="ec-card-title">图片、LCP 与媒体嵌入</h2>
-									<p class="ec-card-desc">智能跳过页头 Logo / 国旗识别真正 Hero LCP，异步后台转码零阻塞冷 TTFB。</p>
-								</div>
-							</div>
+						<details class="ec-sub-advanced">
+							<summary class="ec-sub-advanced-summary">
+								<span>高级微调：无交互超时兜底（默认 12000ms，一般无需修改）</span>
+								<span class="ec-advanced-chevron" aria-hidden="true"></span>
+							</summary>
 							<div class="ec-field-list">
 								<?php
-								self::renderSwitchRow( 'img_lcp', '智能 LCP 识别与 Slot 1 预加载', '自动移除 Hero 误加的 <code>loading="lazy"</code>，注入 <code>fetchpriority="high"</code> 与同步 <code>imagesrcset</code> Preload。', $s );
-								self::renderSwitchRow( 'img_lazy', '首屏外图片原生懒加载', '为首屏外图片添加 <code>loading="lazy" decoding="async"</code>，尊重 <code>skip-lazy</code> / <code>data-ec-keep</code>。', $s );
-								self::renderSwitchRow( 'img_dimensions', '全站图片 / SVG / 国旗补齐宽高', '自动探测本地光栅图与 SVG <code>viewBox</code> 补齐成对 <code>width</code> + <code>height</code> 锁死 CLS=0。', $s );
-								self::renderSwitchRow( 'img_sizes_fix', '自动纠偏异常 sizes 属性', '修正如 <code>(max-width:768px) 1400px</code> 等错误声明，防止移动端误下超大原图。', $s );
-								self::renderSwitchRow( 'img_avif_webp', '启用 AVIF / WebP 自动转码与交付', '后台自动扫描媒体库异步生成 AVIF/WebP（无需等访客访问、零阻塞 TTFB），就绪后通过零权重 <code>&lt;picture class="ec-pic"&gt;</code> 透明交付。', $s );
-								self::renderSwitchRow( 'img_resize', '多断点响应式转码 (384/480/768/1024w)', '配合 AVIF/WebP 后台队列生成多宽度变体；关闭时仅转码单张原宽图。', $s );
-								self::renderSwitchRow( 'embed_facade', 'YouTube/Vimeo 静态 Facade 与视频延载', '点击时才加载第三方 iframe（含 <code>referrerPolicy</code>），非 LCP 自动播放视频交互后挂载。', $s );
-								self::renderNumberRow( 'img_eager_count', '正文首屏急加载图片数', '除页头与主 LCP 外，正文中保留不懒加载的图片数量（0 – 10；页头 Logo 不占用名额）。', $s, 0, 10, '张' );
+								self::renderNumberRow( 'js_delay_timeout', '无交互超时兜底', '默认 12000ms（避开 Lighthouse 观测窗同时保障统计埋点上报）；设 <code>0</code> 为纯交互触发（不生成定时器）。', $s, 0, 30000, '毫秒', 100 );
+								?>
+							</div>
+						</details>
+					</div>
+
+					<!-- Priority 2: CSS Rendering & Whitelist -->
+					<div class="ec-card">
+						<div class="ec-card-head">
+							<div>
+								<h2 class="ec-card-title">2. CSS 样式与首屏渲染（排版错位 / 闪屏看这里）</h2>
+								<p class="ec-card-desc">常规只看左侧 3 个主开关与右侧白名单；如遇样式错位，优先关闭「自动 Critical CSS」或把样式名填进白名单。</p>
+							</div>
+						</div>
+						<div class="ec-grid-2 ec-grid-2--flush">
+							<div class="ec-field-list">
+								<?php
+								self::renderSwitchRow( 'css_minify', '压缩本地 CSS 样式表', '减小样式文件体积（词法安全保护 <code>calc()</code>、Tailwind 与相对路径）。', $s );
+								self::renderSwitchRow( 'css_defer', '非首屏 CSS 异步加载', '避免大体积样式阻塞首屏显示；<strong>排查样式错位时可先关闭测试</strong>。', $s );
+								self::renderSwitchRow( 'css_auto_critical', '自动提取首屏 Critical CSS', '把首屏样式内联进 <code>&lt;head&gt;</code> 防白屏；<strong>排查排版闪屏/错位时优先关闭</strong>。', $s );
+								?>
+							</div>
+							<div class="ec-split-col">
+								<?php
+								self::renderTextareaField( 'css_exclude', 'CSS 排除白名单（保持同步加载）', '某套样式异步后错位？把样式文件名或 <code>id</code> 关键词填这里（每行一条）。', $s, 5, "elementor-post-\nwoocommerce" );
 								?>
 							</div>
 						</div>
-
-						<!-- Card 3D: Fonts / Sections / A11y -->
-						<div class="ec-card">
-							<div class="ec-card-head">
-								<div>
-									<h2 class="ec-card-title">字体、现代渲染与无障碍</h2>
-									<p class="ec-card-desc">严格零外网请求：内置 50 款常用 WebFont 度量回退表与多语种脚本识别。</p>
+						<details class="ec-sub-advanced">
+							<summary class="ec-sub-advanced-summary">
+								<span>CSS 深度微调（内联去重 / 核心 RUCSS / 字体 swap / 防抖动 / 手工 Critical CSS · 5 项）</span>
+								<span class="ec-advanced-chevron" aria-hidden="true"></span>
+							</summary>
+							<div class="ec-grid-2 ec-grid-2--flush">
+								<div class="ec-field-list">
+									<?php
+									self::renderSwitchRow( 'css_inline_optimize', '原位压缩并去重内联 &lt;style&gt;', '保持 <code>&lt;body&gt;</code> 内联样式位置不变，跨块去除重复 <code>@font-face</code> 与 <code>@keyframes</code>。', $s );
+									self::renderSwitchRow( 'css_rucss_core', '精简 WordPress 核心冗余样式', '按全页 DOM 指纹保守裁剪未用到的 <code>wp-block-library</code> / <code>classic-theme-styles</code>。', $s );
+									self::renderSwitchRow( 'css_font_display', '补齐 @font-face font-display: swap', '消除字体下载期间文字白屏（FOIT）。', $s );
+									self::renderSwitchRow( 'no_trans_boot', '首屏渲染期短时防过渡抖动 (380B)', '首两帧禁用 CSS transition/animation，杜绝异步样式就绪瞬间触发画面跳动。', $s );
+									?>
+								</div>
+								<div class="ec-split-col">
+									<?php
+									self::renderTextareaField( 'critical_css', '手工全局 Critical CSS（可选）', '支持子代选择器 <code>&gt;</code> 与内联 SVG Data-URI（上限 64KB，留空即全自动）。', $s, 7 );
+									?>
 								</div>
 							</div>
-							<div class="ec-field-list">
-								<?php
-								self::renderSwitchRow( 'fonts_preconnect', '按需 Google Fonts Preconnect', '仅当页面实际加载 Google Fonts 时注入，并强制为 <code>fonts.gstatic.com</code> 补齐 <code>crossorigin</code>。', $s );
-								self::renderSwitchRow( 'fonts_preload', '按语种文字系统治理 WOFF2 Preload', '自动剥离跨语种误预加载（如阿语页上的 Latin 字体），仅预加载 &le;32KB 匹配主字体（上限 2 个）。', $s );
-								self::renderSwitchRow( 'fonts_metric_override', '静态 Metric Override 回退字体', '为检测到的常见 WebFont 生成 <code>size-adjust</code> / <code>ascent-override</code> 回退规则防排版跳动。', $s );
-								self::renderSwitchRow( 'fonts_hero_optional', 'Hero 小字体使用 font-display: optional', '可选激进模式：对已预加载的 &le;32KB 主字体启用 <code>optional</code> 实现严格零闪烁。', $s );
-								self::renderSwitchRow( 'section_cv_auto', '首屏外 &lt;section&gt; content-visibility: auto', '跳过 Hero/LCP/表单/fixed/sticky/弹窗，大幅压低长落地页 Speed Index，内置锚点滚动校准。', $s );
-								self::renderSwitchRow( 'speculation_rules', 'Speculation Rules 站内预取（可选）', '为普通内链注入 <code>moderate</code> 级别文档预取，自动排除后台、购物车与退出链接。', $s );
-								self::renderSwitchRow( 'a11y_fix', 'WCAG 2.5.3 多语种无障碍自动增强', '解码中文/阿语 URL slug 补全通用链接 <code>aria-label</code>、空图标链接标签、装饰 SVG 隐藏与 <code>rel="noopener"</code>。', $s );
-								?>
+						</details>
+					</div>
+
+					<!-- Priority 3: Images, LCP & Video Embeds -->
+					<div class="ec-card">
+						<div class="ec-card-head">
+							<div>
+								<h2 class="ec-card-title">3. 图片、首屏主图 (LCP) 与视频占位</h2>
+								<p class="ec-card-desc">后台全自动转 AVIF/WebP 并保护首屏主图秒开；如遇商品变体 JS 动态换图异常，可关闭第一项。</p>
 							</div>
 						</div>
+						<div class="ec-field-list">
+							<?php
+							self::renderSwitchRow( 'img_avif_webp', '自动转码 AVIF / WebP 现代图片格式', '后台自动扫描媒体库无感转码，显著减重图片体积；若遇到特殊画册/换图脚本冲突可关闭。', $s );
+							self::renderSwitchRow( 'img_lcp', '首屏主图 (LCP) 智能优先加载', '自动识别首屏大图（跳过 Logo/国旗），移除误加的懒加载并高优预加载。', $s );
+							self::renderSwitchRow( 'img_lazy', '下方图片原生懒加载', '首屏外图片滚动到附近再下载，加快首屏打开速度。', $s );
+							self::renderSwitchRow( 'embed_facade', 'YouTube / Vimeo 视频静态封面占位', '点击播放才加载第三方视频脚本，大幅减少无用流量。', $s );
+							?>
+						</div>
+						<details class="ec-sub-advanced">
+							<summary class="ec-sub-advanced-summary">
+								<span>图片细节微调（补齐宽高防跳动 / sizes 纠偏 / 多断点宽度 / 急加载张数 · 4 项）</span>
+								<span class="ec-advanced-chevron" aria-hidden="true"></span>
+							</summary>
+							<div class="ec-field-list">
+								<?php
+								self::renderSwitchRow( 'img_dimensions', '全站图片 / SVG / 国旗自动补齐宽高', '自动探测本地光栅图与 SVG <code>viewBox</code> 补齐成对 <code>width</code> + <code>height</code> 锁死 CLS=0。', $s );
+								self::renderSwitchRow( 'img_sizes_fix', '自动纠偏异常 sizes 属性', '修正移动端误声明超大宽度（如 1400px）的问题，防止手机下载超大原图。', $s );
+								self::renderSwitchRow( 'img_resize', '多断点响应式转码 (384/480/768/1024w)', '配合 AVIF/WebP 后台生成多尺寸变体；关闭时仅转码单张原宽图。', $s );
+								self::renderNumberRow( 'img_eager_count', '正文首屏急加载图片数', '除页头与主 LCP 外，正文中不懒加载的图片张数（0 – 10；页头 Logo 不占用名额）。', $s, 0, 10, '张' );
+								?>
+							</div>
+						</details>
 					</div>
+
+					<!-- Priority 4: Fonts, Sections & A11y (collapsed cleanly by default) -->
+					<details class="ec-card ec-advanced">
+						<summary class="ec-advanced-summary">
+							<div>
+								<span class="ec-card-title">4. 字体防闪烁、长页面提速与无障碍增强（7 项 · 默认已适配）</span>
+								<span class="ec-advanced-hint">零外网请求，已自动识别多语种与长页面区块；如页面中下段固定弹窗被裁切可展开关闭「首屏外 Section 延迟渲染」</span>
+							</div>
+							<span class="ec-advanced-chevron" aria-hidden="true"></span>
+						</summary>
+						<div class="ec-field-list">
+							<?php
+							self::renderSwitchRow( 'fonts_preconnect', '按需 Google Fonts 预连接 (Preconnect)', '仅当页面实际加载 Google Fonts 时注入，并自动补齐 <code>crossorigin</code>。', $s );
+							self::renderSwitchRow( 'fonts_preload', '按语种智能治理 WOFF2 字体预加载', '自动剥离跨语种误预加载（如阿语页上的拉丁字体），仅预加载 &le;32KB 主字体。', $s );
+							self::renderSwitchRow( 'fonts_metric_override', '静态 Metric Override 字体防跳动回退', '内置 50 款常见字体度量表，降低网页字体加载时的文字抖动。', $s );
+							self::renderSwitchRow( 'fonts_hero_optional', 'Hero 小字体使用 font-display: optional（实验性）', '可选激进项：对已预加载的 &le;32KB 主字体启用严格零闪烁策略。', $s );
+							self::renderSwitchRow( 'section_cv_auto', '首屏外 &lt;section&gt; 延迟渲染 (content-visibility: auto)', '跳过前 3 屏、表单、fixed/sticky 与弹窗以加快长落地页渲染；<strong>如中下段固定浮层被裁切可关闭</strong>。', $s );
+							self::renderSwitchRow( 'speculation_rules', 'Speculation Rules 站内预取（可选）', '为普通内链注入轻量文档预取，自动排除后台、购物车与退出链接。', $s );
+							self::renderSwitchRow( 'a11y_fix', 'WCAG 2.5.3 多语种无障碍自动增强', '补全空图标链接标签、隐藏装饰 SVG 与安全 <code>rel="noopener"</code>，拉满 Accessibility 100 分。', $s );
+							?>
+						</div>
+					</details>
 				</section>
 
-				<!-- Sticky Save Bar (visible on cache & frontend tabs) -->
+				<!-- Flush Bottom-Docked Sticky Save Bar (visible on cache & frontend tabs) -->
 				<div id="ec-save-bar" class="ec-save-bar <?php echo ( 'cache' === $activeTab || 'frontend' === $activeTab ) ? '' : 'ec-panel-hidden'; ?>">
 					<div class="ec-save-status">
 						<span class="ec-save-dot" aria-hidden="true"></span>
@@ -1470,12 +1839,34 @@ final class Admin {
 
 			<!-- ==================== TAB 4: AI & DEVELOPER ==================== -->
 			<section role="tabpanel" id="ec-panel-ai" aria-labelledby="ec-tab-ai" data-ec-panel="ai" aria-hidden="<?php echo 'ai' === $activeTab ? 'false' : 'true'; ?>" class="ec-stack <?php echo 'ai' === $activeTab ? '' : 'ec-panel-hidden'; ?>">
-				<!-- Card 4A: API Key Vault -->
+				<!-- Card 4A: One-Click Copy AI Troubleshooting Prompt -->
+				<div class="ec-card ec-card--highlight">
+					<div class="ec-card-head">
+						<div>
+							<h2 class="ec-card-title">一键复制 AI 排障指令（站长最省心）</h2>
+							<p class="ec-card-desc">哪个页面按钮点不动或排版异常？点右侧按钮复制指令，发给你的 AI（Cursor / Antigravity / Claude / Codex）并补充问题现象，AI 会自动对比 <code>?noec=1</code> 精准写入白名单并验货；每次改动自动存快照，随时可一键撤销。</p>
+						</div>
+						<div class="ec-action-bar">
+							<button type="button" class="button button-primary ec-btn" data-ec-copy-ai-prompt="with-key">复制排障指令（含当前密钥）</button>
+							<button type="button" class="button ec-btn" data-ec-copy-ai-prompt="masked">复制脱敏版</button>
+						</div>
+					</div>
+					<div class="ec-card-body">
+						<div class="ec-code-block">
+							<div class="ec-code-head">
+								<span>AI 接管排障模板 · 页面展示已脱敏防肩窥（点上方“含当前密钥”按钮自动填充到剪贴板）</span>
+							</div>
+							<pre id="ec-code-ai-prompt" class="ec-code-pre ec-code-pre--wrap"><?php echo esc_html( $aiPromptSnippet ); ?></pre>
+						</div>
+					</div>
+				</div>
+
+				<!-- Card 4B: API Key Vault -->
 				<div class="ec-card">
 					<div class="ec-card-head">
 						<div>
 							<h2 class="ec-card-title">AI 接管认证密钥 (X-EvolutionCache-Key)</h2>
-							<p class="ec-card-desc">供外部 AI 代理、部署脚本与 CI/CD 无需 Cookie 即可安全调用全部 9 个管理端点。</p>
+							<p class="ec-card-desc">供外部 AI 代理、部署脚本与 CI/CD 安全调用全部管理端点（仅限操作插件自身白名单配置与缓存，绝不暴露服务器权限）。</p>
 						</div>
 					</div>
 					<div class="ec-card-body">
@@ -1493,51 +1884,12 @@ final class Admin {
 					</div>
 				</div>
 
-				<!-- Card 4B: Copyable cURL & WP-CLI Snippets -->
-				<div class="ec-grid-2">
-					<div class="ec-card">
-						<div class="ec-card-head">
-							<div>
-								<h2 class="ec-card-title">cURL 快速调用示例</h2>
-								<p class="ec-card-desc">已自动填入当前站点的 REST API 真实地址。</p>
-							</div>
-						</div>
-						<div class="ec-card-body">
-							<div class="ec-code-block">
-								<div class="ec-code-head">
-									<span>bash · REST API</span>
-									<button type="button" class="ec-code-copy" data-ec-copy-target="ec-code-curl">复制</button>
-								</div>
-								<pre id="ec-code-curl" class="ec-code-pre"><?php echo esc_html( $curlSnippet ); ?></pre>
-							</div>
-						</div>
-					</div>
-
-					<div class="ec-card">
-						<div class="ec-card-head">
-							<div>
-								<h2 class="ec-card-title">WP-CLI 常用命令</h2>
-								<p class="ec-card-desc">适合 SSH 或服务器定时任务直接操作（兼容旧别名 <code>wp feathercache</code>）。</p>
-							</div>
-						</div>
-						<div class="ec-card-body">
-							<div class="ec-code-block">
-								<div class="ec-code-head">
-									<span>shell · WP-CLI</span>
-									<button type="button" class="ec-code-copy" data-ec-copy-target="ec-code-cli">复制</button>
-								</div>
-								<pre id="ec-code-cli" class="ec-code-pre"><?php echo esc_html( $cliSnippet ); ?></pre>
-							</div>
-						</div>
-					</div>
-				</div>
-
-				<!-- Card 4C: 9 REST Endpoints Reference -->
+				<!-- Card 4C: REST Endpoints Reference (10 operations) -->
 				<div class="ec-card">
 					<div class="ec-card-head">
 						<div>
-							<h2 class="ec-card-title">REST API 端点参考（9 个接口）</h2>
-							<p class="ec-card-desc">支持 <code>X-EvolutionCache-Key</code>、WordPress Application Password 或登录态 Cookie + Nonce 鉴权。</p>
+							<h2 class="ec-card-title">REST API 端点参考（含 AI 可写调优与回滚）</h2>
+							<p class="ec-card-desc">支持 <code>X-EvolutionCache-Key</code>、WordPress Application Password 或登录态 Cookie + Nonce 鉴权；所有写配置请求均先自动保存快照。</p>
 						</div>
 					</div>
 					<div class="ec-table-scroll">
@@ -1553,7 +1905,17 @@ final class Admin {
 								<tr>
 									<td><span class="ec-method ec-method--get">GET</span></td>
 									<td><code><?php echo esc_html( $restStatus ); ?></code></td>
-									<td>版本、drop-in 状态、Brotli/LiteSpeed 探测、缓存明细、图片队列与预热游标</td>
+									<td>版本、当前档位、安全模式/快照状态、drop-in、缓存明细、图片队列与预热游标</td>
+								</tr>
+								<tr>
+									<td><span class="ec-method ec-method--get">GET</span></td>
+									<td><code><?php echo esc_html( $restSett ); ?></code></td>
+									<td>获取当前配置、档位与快照信息（<code>api_key</code> 始终脱敏，绝不明文返回）</td>
+								</tr>
+								<tr>
+									<td><span class="ec-method ec-method--post">POST</span></td>
+									<td><code><?php echo esc_html( $restSett ); ?></code></td>
+									<td>AI 写入调优：支持 <code>{"append":{"js_delay_exclude":["swiper"]}}</code>、<code>{"remove":{...}}</code>、<code>{"preset":"balanced"}</code>、<code>{"safe_mode":true}</code>、<code>{"rollback":true}</code> 或白名单局部 <code>{"settings":{...}}</code>（禁止改密钥，自动快照并清缓）</td>
 								</tr>
 								<tr>
 									<td><span class="ec-method ec-method--post">POST</span></td>
@@ -1573,51 +1935,65 @@ final class Admin {
 								<tr>
 									<td><span class="ec-method ec-method--get">GET</span></td>
 									<td><code><?php echo esc_html( $restWarmer ); ?></code></td>
-									<td>实时读取预热队列进度，并同步返回最新缓存磁盘统计（<code>stats</code>）与图片转码进度（<code>images</code>）</td>
+									<td>实时读取预热进度，并同步返回缓存磁盘统计（<code>stats</code>）与图片转码进度（<code>images</code>）</td>
 								</tr>
 								<tr>
 									<td><span class="ec-method ec-method--post">POST</span></td>
 									<td><code><?php echo esc_html( $restTick ); ?></code></td>
-									<td><code>{"budget":6,"clientWarmed":[]}</code> — 推进单次有界预热切片（预热空闲时协同推进图片队列，支持签名回环）</td>
+									<td><code>{"budget":6,"clientWarmed":[]}</code> — 推进单次有界预热切片（预热空闲时协同推进图片队列）</td>
 								</tr>
 								<tr>
 									<td><span class="ec-method ec-method--post">POST</span></td>
 									<td><code><?php echo esc_html( $restImgTick ); ?></code></td>
-									<td><code>{"budget":12,"async":false}</code> — 推进零 SQL 媒体库扫描与多断点 AVIF/WebP 转码切片（支持 30s HMAC 签名回环）</td>
+									<td><code>{"budget":12,"async":false}</code> — 推进零 SQL 媒体库扫描与多断点 AVIF/WebP 转码切片</td>
 								</tr>
 								<tr>
 									<td><span class="ec-method ec-method--post">POST</span></td>
 									<td><code><?php echo esc_html( $restCrit ); ?></code></td>
 									<td><code>{"path":"/","css":"...","mobile":false}</code> — 推送 Mode B 预计算关键 CSS 并软刷新</td>
 								</tr>
-								<tr>
-									<td><span class="ec-method ec-method--get">GET</span></td>
-									<td><code><?php echo esc_html( $restSett ); ?></code></td>
-									<td>只读获取当前配置（<code>api_key</code> 始终脱敏，绝不明文返回）</td>
-								</tr>
 							</tbody>
 						</table>
 					</div>
 				</div>
 
-				<!-- Card 4D: Hardened Nginx Snippet -->
-				<div class="ec-card">
-					<div class="ec-card-head">
+				<!-- Card 4D: Collapsible Developer Snippets (cURL, WP-CLI, Nginx) -->
+				<details class="ec-card ec-advanced">
+					<summary class="ec-advanced-summary">
 						<div>
-							<h2 class="ec-card-title">Nginx 静态资产与防泄漏参考配置（只读）</h2>
-							<p class="ec-card-desc">Apache / LiteSpeed 已自动通过 <code>.htaccess</code> 生效；若使用 Nginx 可将以下片段加入站点 server 块。</p>
+							<span class="ec-card-title">开发者命令行与服务器参考（cURL / WP-CLI / Nginx）</span>
+							<span class="ec-advanced-hint">点击展开复制 cURL、WP-CLI 快捷命令与 Nginx 静态资产防泄漏规则</span>
 						</div>
-					</div>
-					<div class="ec-card-body">
+						<span class="ec-advanced-chevron" aria-hidden="true"></span>
+					</summary>
+					<div class="ec-advanced-body ec-stack">
+						<div class="ec-grid-2">
+							<div class="ec-code-block">
+								<div class="ec-code-head">
+									<span>bash · REST API (cURL)</span>
+									<button type="button" class="ec-code-copy" data-ec-copy-target="ec-code-curl">复制</button>
+								</div>
+								<pre id="ec-code-curl" class="ec-code-pre"><?php echo esc_html( $curlSnippet ); ?></pre>
+							</div>
+
+							<div class="ec-code-block">
+								<div class="ec-code-head">
+									<span>shell · WP-CLI</span>
+									<button type="button" class="ec-code-copy" data-ec-copy-target="ec-code-cli">复制</button>
+								</div>
+								<pre id="ec-code-cli" class="ec-code-pre"><?php echo esc_html( $cliSnippet ); ?></pre>
+							</div>
+						</div>
+
 						<div class="ec-code-block">
 							<div class="ec-code-head">
-								<span>nginx.conf · 含隐藏文件阻断</span>
+								<span>nginx.conf · 静态资产与隐藏文件阻断</span>
 								<button type="button" class="ec-code-copy" data-ec-copy-target="ec-code-nginx">复制</button>
 							</div>
 							<pre id="ec-code-nginx" class="ec-code-pre"><?php echo esc_html( $nginxSnippet ); ?></pre>
 						</div>
 					</div>
-				</div>
+				</details>
 			</section>
 		</div>
 		<?php
@@ -1756,7 +2132,31 @@ final class Admin {
 				return array( 'type' => 'ok', 'text' => 'API 密钥已重新生成，旧密钥与内部 SWR 签名已立即失效。' );
 			}
 			if ( 'reset' === $msg ) {
-				return array( 'type' => 'ok', 'text' => '已恢复双 100 推荐默认配置（现有 API 密钥已保留），并已刷新页面缓存。' );
+				return array( 'type' => 'ok', 'text' => '已恢复双 100 推荐默认配置（已自动保存旧快照并保留当前 API 密钥），旧页面缓存已清空。' );
+			}
+			if ( 'preset_turbo' === $msg ) {
+				return array( 'type' => 'ok', 'text' => '已切换至「极速双 100」档位（切换前快照已保存），页面缓存已自动刷新。' );
+			}
+			if ( 'preset_balanced' === $msg ) {
+				return array( 'type' => 'info', 'text' => '已切换至「稳健兼容模式」档位（已关闭激进延迟与 Critical CSS，保留整页缓存与 Defer），页面缓存已刷新。' );
+			}
+			if ( 'preset_cache_only' === $msg ) {
+				return array( 'type' => 'warn', 'text' => '已切换至「纯净缓存」档位（零 JS/CSS/图片改写，仅保留静态缓存），页面缓存已刷新。' );
+			}
+			if ( 'preset_invalid' === $msg ) {
+				return array( 'type' => 'warn', 'text' => '无效的档位名称，未修改当前配置。' );
+			}
+			if ( 'safe_on' === $msg ) {
+				return array( 'type' => 'warn', 'text' => '已进入紧急安全模式（纯净缓存、零前端改写），原配置快照已备份，旧页面缓存已清空。' );
+			}
+			if ( 'safe_off' === $msg ) {
+				return array( 'type' => 'ok', 'text' => '已退出紧急安全模式并还原之前的优化配置，页面缓存已刷新。' );
+			}
+			if ( 'snapshot_restored' === $msg ) {
+				return array( 'type' => 'ok', 'text' => '已从最近一次快照还原配置（API 密钥保持不变），页面缓存已刷新。' );
+			}
+			if ( 'snapshot_empty' === $msg ) {
+				return array( 'type' => 'warn', 'text' => '暂无可恢复的配置快照。' );
 			}
 			if ( 'update_found' === $msg ) {
 				return array( 'type' => 'warn', 'text' => '检测到 GitHub 新版本！可点击「前往 WP 一键更新」或等待 WordPress 自动更新完成。' );

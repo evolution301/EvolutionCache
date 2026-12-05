@@ -12,7 +12,22 @@ defined( 'ABSPATH' ) || exit;
 
 final class Options {
 
-	const OPT = 'feathercache_settings';
+	const OPT           = 'feathercache_settings';
+	const SNAPSHOT_OPT  = 'feathercache_settings_snapshot';
+	const SAFE_MODE_OPT = 'feathercache_safe_mode';
+
+	/**
+	 * Rule/list keys supporting safe append/remove line operations via REST/CLI.
+	 */
+	const APPENDABLE_RULE_KEYS = array(
+		'exclude_urls',
+		'js_delay_exclude',
+		'css_exclude',
+		'cookie_exclude',
+		'query_whitelist',
+		'query_ignore',
+		'custom_path_aliases',
+	);
 
 	/** @var string|null One-shot override used exclusively by rotateApiKey() so WP's sanitize_option filter persists the rotated key. */
 	private static $rotatingKey = null;
@@ -245,6 +260,306 @@ final class Options {
 		$clean   = self::sanitize( $merged );
 		update_option( self::OPT, $clean, false );
 		return $clean;
+	}
+
+	/**
+	 * One-click performance & compatibility presets (never overwrite user rules/excludes/API key).
+	 *
+	 * @return array<string,array{label:string,badge:string,desc:string,settings:array<string,mixed>}>
+	 */
+	public static function presets(): array {
+		return array(
+			'turbo'      => array(
+				'label'    => '极速双 100',
+				'badge'    => '推荐',
+				'desc'     => '开启全套静态缓存、Critical CSS、JS 交互延迟与多断点 AVIF/WebP，面向现代 AI 建站与主流主题。',
+				'settings' => array(
+					'page_cache'            => 1,
+					'minify_html'           => 1,
+					'css_minify'            => 1,
+					'css_defer'             => 1,
+					'css_inline_optimize'   => 1,
+					'css_auto_critical'     => 1,
+					'css_rucss_core'        => 1,
+					'css_font_display'      => 1,
+					'no_trans_boot'         => 1,
+					'js_mode'               => 'delay',
+					'js_delay_timeout'      => 12000,
+					'img_lazy'              => 1,
+					'img_lcp'               => 1,
+					'img_resize'            => 1,
+					'img_dimensions'        => 1,
+					'img_sizes_fix'         => 1,
+					'img_avif_webp'         => 1,
+					'embed_facade'          => 1,
+					'fonts_preconnect'      => 1,
+					'fonts_preload'         => 1,
+					'fonts_metric_override' => 1,
+					'fonts_hero_optional'   => 0,
+					'section_cv_auto'       => 1,
+					'speculation_rules'     => 0,
+					'a11y_fix'              => 1,
+				),
+			),
+			'balanced'   => array(
+				'label'    => '稳健兼容模式',
+				'badge'    => '老站 / 重插件',
+				'desc'     => '保留整页缓存、CSS 压缩、JS 仅外链 Defer 与图片懒加载/尺寸补全；关闭 Critical CSS、JS 延迟与 <picture> 改写。',
+				'settings' => array(
+					'page_cache'            => 1,
+					'minify_html'           => 1,
+					'css_minify'            => 1,
+					'css_defer'             => 0,
+					'css_inline_optimize'   => 0,
+					'css_auto_critical'     => 0,
+					'css_rucss_core'        => 0,
+					'css_font_display'      => 1,
+					'no_trans_boot'         => 0,
+					'js_mode'               => 'defer',
+					'img_lazy'              => 1,
+					'img_lcp'               => 1,
+					'img_resize'            => 0,
+					'img_dimensions'        => 1,
+					'img_sizes_fix'         => 1,
+					'img_avif_webp'         => 0,
+					'embed_facade'          => 1,
+					'fonts_preconnect'      => 1,
+					'fonts_preload'         => 0,
+					'fonts_metric_override' => 0,
+					'fonts_hero_optional'   => 0,
+					'section_cv_auto'       => 0,
+					'speculation_rules'     => 0,
+					'a11y_fix'              => 1,
+				),
+			),
+			'cache_only' => array(
+				'label'    => '纯净缓存（安全模式）',
+				'badge'    => '零改写止血',
+				'desc'     => '仅保留静态整页缓存与 Brotli/Gzip 极速直出，关闭全部 CSS / JS / 图片 / 字体改写，100% 不破坏任何页面。',
+				'settings' => array(
+					'page_cache'            => 1,
+					'minify_html'           => 0,
+					'css_minify'            => 0,
+					'css_defer'             => 0,
+					'css_inline_optimize'   => 0,
+					'css_auto_critical'     => 0,
+					'css_rucss_core'        => 0,
+					'css_font_display'      => 0,
+					'no_trans_boot'         => 0,
+					'js_mode'               => 'off',
+					'img_lazy'              => 0,
+					'img_lcp'               => 0,
+					'img_resize'            => 0,
+					'img_dimensions'        => 0,
+					'img_sizes_fix'         => 0,
+					'img_avif_webp'         => 0,
+					'embed_facade'          => 0,
+					'fonts_preconnect'      => 0,
+					'fonts_preload'         => 0,
+					'fonts_metric_override' => 0,
+					'fonts_hero_optional'   => 0,
+					'section_cv_auto'       => 0,
+					'speculation_rules'     => 0,
+					'a11y_fix'              => 0,
+				),
+			),
+		);
+	}
+
+	/**
+	 * Detect which preset matches the given (or current) settings: turbo | balanced | cache_only | custom.
+	 */
+	public static function detectPreset( ?array $s = null ): string {
+		$cur     = null === $s ? self::all() : $s;
+		$presets = self::presets();
+		foreach ( $presets as $slug => $meta ) {
+			$matched = true;
+			foreach ( $meta['settings'] as $k => $expected ) {
+				$actual = $cur[ $k ] ?? null;
+				if ( in_array( $k, self::BOOL_KEYS, true ) ) {
+					$actual = empty( $actual ) ? 0 : 1;
+				} elseif ( isset( self::INT_RANGES[ $k ] ) ) {
+					$actual = (int) $actual;
+				}
+				if ( $actual !== $expected ) {
+					$matched = false;
+					break;
+				}
+			}
+			if ( $matched ) {
+				return $slug;
+			}
+		}
+		return 'custom';
+	}
+
+	/**
+	 * Save a rollback snapshot of current settings (strictly excluding api_key).
+	 *
+	 * @return array{saved_at:int,reason:string,preset:string,settings:array<string,mixed>}
+	 */
+	public static function saveSnapshot( string $reason = 'manual', ?array $settings = null ): array {
+		$cur = null === $settings ? self::all() : $settings;
+		unset( $cur['api_key'] );
+		$snap = array(
+			'saved_at' => time(),
+			'reason'   => sanitize_key( $reason ) ?: 'manual',
+			'preset'   => self::detectPreset( $cur ),
+			'settings' => $cur,
+		);
+		update_option( self::SNAPSHOT_OPT, $snap, false );
+		return $snap;
+	}
+
+	/**
+	 * Fetch the latest saved settings snapshot, or null if none exists.
+	 *
+	 * @return array{saved_at:int,reason:string,preset:string,settings:array<string,mixed>}|null
+	 */
+	public static function getSnapshot(): ?array {
+		$snap = get_option( self::SNAPSHOT_OPT, null );
+		if ( ! is_array( $snap ) || empty( $snap['settings'] ) || ! is_array( $snap['settings'] ) ) {
+			return null;
+		}
+		unset( $snap['settings']['api_key'] );
+		return array(
+			'saved_at' => (int) ( $snap['saved_at'] ?? 0 ),
+			'reason'   => (string) ( $snap['reason'] ?? 'manual' ),
+			'preset'   => (string) ( $snap['preset'] ?? 'custom' ),
+			'settings' => $snap['settings'],
+		);
+	}
+
+	/**
+	 * Whether Emergency Safe Mode is currently active.
+	 */
+	public static function isSafeMode(): bool {
+		return ! empty( get_option( self::SAFE_MODE_OPT, 0 ) );
+	}
+
+	/**
+	 * Clear the safe-mode flag (e.g. when the user manually re-enables optimizations).
+	 */
+	public static function clearSafeModeFlag(): void {
+		if ( self::isSafeMode() ) {
+			update_option( self::SAFE_MODE_OPT, 0, false );
+		}
+	}
+
+	/**
+	 * Apply a named preset (turbo | balanced | cache_only) while preserving user exclusions & API key.
+	 */
+	public static function applyPreset( string $preset, bool $saveSnapshot = true, string $reason = 'preset' ): ?array {
+		$presets = self::presets();
+		if ( ! isset( $presets[ $preset ] ) ) {
+			return null;
+		}
+		if ( $saveSnapshot ) {
+			self::saveSnapshot( $reason );
+		}
+		$clean = self::patch( $presets[ $preset ]['settings'] );
+		if ( 'cache_only' !== $preset ) {
+			update_option( self::SAFE_MODE_OPT, 0, false );
+		}
+		return $clean;
+	}
+
+	/**
+	 * Enter Emergency Safe Mode: snapshots pre-emergency settings once (without overwriting
+	 * an existing pre-emergency backup on repeated clicks) and switches to pure cache_only.
+	 */
+	public static function enterSafeMode( string $reason = 'safe_mode' ): array {
+		if ( ! self::isSafeMode() ) {
+			self::saveSnapshot( $reason );
+		}
+		$presets = self::presets();
+		$clean   = self::patch( $presets['cache_only']['settings'] );
+		update_option( self::SAFE_MODE_OPT, 1, false );
+		return $clean;
+	}
+
+	/**
+	 * Exit Emergency Safe Mode: restores the saved pre-emergency snapshot (preserving current API key),
+	 * or falls back to turbo defaults if no snapshot exists.
+	 */
+	public static function exitSafeMode(): array {
+		$snap = self::getSnapshot();
+		if ( null !== $snap ) {
+			$restored = self::patch( $snap['settings'] );
+			update_option( self::SAFE_MODE_OPT, 0, false );
+			return $restored;
+		}
+		$presets = self::presets();
+		$clean   = self::patch( $presets['turbo']['settings'] );
+		update_option( self::SAFE_MODE_OPT, 0, false );
+		return $clean;
+	}
+
+	/**
+	 * Restore the latest settings snapshot (preserving current API key).
+	 */
+	public static function restoreSnapshot(): ?array {
+		$snap = self::getSnapshot();
+		if ( null === $snap ) {
+			return null;
+		}
+		$restored = self::patch( $snap['settings'] );
+		if ( 'cache_only' !== self::detectPreset( $restored ) ) {
+			update_option( self::SAFE_MODE_OPT, 0, false );
+		}
+		return $restored;
+	}
+
+	/**
+	 * Build a partial rule-key update by deduplicated line append (safe for AI white-listing).
+	 *
+	 * @param array<string,mixed> $appendMap Map of rule_key => string|string[].
+	 * @return array<string,string>
+	 */
+	public static function buildAppendedRules( array $appendMap, ?array $current = null ): array {
+		$cur = null === $current ? self::all() : $current;
+		$out = array();
+		foreach ( $appendMap as $key => $val ) {
+			if ( ! in_array( (string) $key, self::APPENDABLE_RULE_KEYS, true ) ) {
+				continue;
+			}
+			$existing = self::parseLines( (string) ( $cur[ $key ] ?? '' ) );
+			$incoming = is_array( $val )
+				? self::parseLines( implode( "\n", array_map( 'strval', $val ) ) )
+				: self::parseLines( (string) $val );
+			$merged   = array_values( array_unique( array_merge( $existing, $incoming ) ) );
+			$out[ (string) $key ] = implode( "\n", $merged );
+		}
+		return $out;
+	}
+
+	/**
+	 * Build a partial rule-key update by removing exact trimmed lines.
+	 *
+	 * @param array<string,mixed> $removeMap Map of rule_key => string|string[].
+	 * @return array<string,string>
+	 */
+	public static function buildRemovedRules( array $removeMap, ?array $current = null ): array {
+		$cur = null === $current ? self::all() : $current;
+		$out = array();
+		foreach ( $removeMap as $key => $val ) {
+			if ( ! in_array( (string) $key, self::APPENDABLE_RULE_KEYS, true ) ) {
+				continue;
+			}
+			$existing = self::parseLines( (string) ( $cur[ $key ] ?? '' ) );
+			$targets  = is_array( $val )
+				? self::parseLines( implode( "\n", array_map( 'strval', $val ) ) )
+				: self::parseLines( (string) $val );
+			$dropSet  = array_flip( $targets );
+			$kept     = array();
+			foreach ( $existing as $line ) {
+				if ( ! isset( $dropSet[ $line ] ) ) {
+					$kept[] = $line;
+				}
+			}
+			$out[ (string) $key ] = implode( "\n", $kept );
+		}
+		return $out;
 	}
 
 	/**

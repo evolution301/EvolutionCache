@@ -164,7 +164,7 @@ file_put_contents(
 /* ================================================================== */
 
 $defs = \FeatherCache\Options::defaults();
-check( 'options: version is 2.1.9', '2.1.9' === FEATHERCACHE_VERSION );
+check( 'options: version is 2.2.0', '2.2.0' === FEATHERCACHE_VERSION );
 check( 'options: default cache_ttl is 86400 (24h)', 86400 === (int) $defs['cache_ttl'] );
 check( 'options: default js_delay_timeout is 12000', 12000 === (int) $defs['js_delay_timeout'] );
 check( 'options: default cache_swr is 86400', 86400 === (int) $defs['cache_swr'] );
@@ -3828,14 +3828,14 @@ $v212ImgTickRes = \FeatherCache\Rest::imagesTick( $v212SignedImgReq );
 $v212RestStatus = \FeatherCache\Rest::status();
 
 check(
-	'v2.1.2/rest: GET /warmer, POST /warmer/tick (idle piggyback), POST /images/tick, and GET /status return live stats + images & 9 endpoints',
+	'v2.1.2/rest: GET /warmer, POST /warmer/tick (idle piggyback), POST /images/tick, and GET /status return live stats + images & >=9 endpoints',
 	isset( $v212WarmerGet['stats']['pages'], $v212WarmerGet['images']['total'], $v212WarmerGet['images']['pct'] )
 	&& $v212QueuedPre >= 1
 	&& isset( $v212WarmerTick['stats']['pages'], $v212WarmerTick['images']['queued'] )
 	&& ( ! ( \FeatherCache\Opt\ImageQueue::supportsFormat( 'webp' ) || \FeatherCache\Opt\ImageQueue::supportsFormat( 'avif' ) ) || 0 === (int) $v212WarmerTick['images']['queued'] )
 	&& isset( $v212ImgTickRes['images']['pct'], $v212ImgTickRes['stats']['files'] )
-	&& isset( $v212RestStatus['endpoints']['images_tick'] )
-	&& 9 === count( $v212RestStatus['endpoints'] )
+	&& isset( $v212RestStatus['endpoints']['images_tick'], $v212RestStatus['endpoints']['settings_update'] )
+	&& count( $v212RestStatus['endpoints'] ) >= 10
 );
 
 // Render Admin UI in v2.1.2 and verify live telemetry DOM hooks + 9 REST endpoint rows + zero dup IDs.
@@ -3848,7 +3848,7 @@ preg_match_all( '/\bid="([^"]+)"/', $v212AdminHtml, $v212Ids );
 $v212DupIds = array_diff_assoc( $v212Ids[1], array_unique( $v212Ids[1] ) );
 
 check(
-	'v2.1.2/admin: renders #ec-stat-{files,bytes,meta}, #ec-img-{pill,bar,meta}, 9 REST API table rows, and zero duplicate HTML IDs',
+	'v2.1.2/admin: renders #ec-stat-{files,bytes,meta}, #ec-img-{pill,bar,meta}, 10 REST API table rows, and zero duplicate HTML IDs',
 	false !== strpos( $v212AdminHtml, 'id="ec-stat-files"' )
 	&& false !== strpos( $v212AdminHtml, 'id="ec-stat-bytes"' )
 	&& false !== strpos( $v212AdminHtml, 'id="ec-stat-meta"' )
@@ -3857,7 +3857,7 @@ check(
 	&& false !== strpos( $v212AdminHtml, 'id="ec-img-bar"' )
 	&& false !== strpos( $v212AdminHtml, 'id="ec-img-meta"' )
 	&& false !== strpos( $v212AdminHtml, '/evolutioncache/v1/images/tick' )
-	&& 9 === $v212ApiRows
+	&& 10 === $v212ApiRows
 	&& empty( $v212DupIds )
 );
 
@@ -4656,6 +4656,149 @@ check(
 	1 === preg_match( '#<script>window\.EVC_CASES=null;window\.evcLoadCases=#', $v219LazyOut )
 	&& 1 === preg_match( '#<script>window\.evcOpenCase=#', $v219LazyOut )
 	&& 1 === preg_match( '#<script type="text/ec-delay">window\.extTrackerLoader=#', $v219LazyOut )
+);
+
+// 21. v2.2.0 Presets, Emergency Safe Mode, Snapshots, ?noec=1 Bypass, Writable POST /settings & Flush Save Bar UI.
+// 21.1 Options presets, detectPreset, safe mode, snapshot preservation (never touches api_key or exclusions), append/remove rules.
+$GLOBALS['__options']['feathercache_settings'] = array_merge(
+	\FeatherCache\Options::defaults(),
+	array(
+		'exclude_urls'     => "/cart\n/checkout\n/custom-keep/",
+		'js_delay_exclude' => "custom-widget\nmy-slider",
+		'css_exclude'      => 'custom-theme-style',
+	)
+);
+$v220OrigKey = \FeatherCache\Options::ensureApiKey();
+delete_option( \FeatherCache\Options::SNAPSHOT_OPT );
+delete_option( \FeatherCache\Options::SAFE_MODE_OPT );
+check(
+	'v2.2.0/options: detectPreset() identifies turbo default & safe mode starts false',
+	'turbo' === \FeatherCache\Options::detectPreset()
+	&& ! \FeatherCache\Options::isSafeMode()
+);
+
+$v220Bal = \FeatherCache\Options::applyPreset( 'balanced', true, 'test_balanced' );
+check(
+	'v2.2.0/options: applyPreset(balanced) sets defer + disables aggressive CSS/picture while preserving exclusions & api_key + saving snapshot',
+	is_array( $v220Bal )
+	&& 'balanced' === \FeatherCache\Options::detectPreset( $v220Bal )
+	&& 'defer' === $v220Bal['js_mode']
+	&& 0 === (int) $v220Bal['css_auto_critical']
+	&& 0 === (int) $v220Bal['img_avif_webp']
+	&& 1 === (int) $v220Bal['page_cache']
+	&& false !== strpos( $v220Bal['exclude_urls'], '/custom-keep/' )
+	&& false !== strpos( $v220Bal['js_delay_exclude'], 'custom-widget' )
+	&& $v220OrigKey === $v220Bal['api_key']
+	&& null !== \FeatherCache\Options::getSnapshot()
+	&& 'turbo' === \FeatherCache\Options::getSnapshot()['preset']
+);
+
+// Entering safe mode twice must NOT overwrite the pre-emergency snapshot!
+$v220Safe1 = \FeatherCache\Options::enterSafeMode( 'emergency_1' );
+$v220Snap1 = \FeatherCache\Options::getSnapshot();
+$v220Safe2 = \FeatherCache\Options::enterSafeMode( 'emergency_2' );
+$v220Snap2 = \FeatherCache\Options::getSnapshot();
+check(
+	'v2.2.0/options: enterSafeMode() switches to cache_only, flags safe_mode=true, and second click preserves original pre-emergency snapshot',
+	'cache_only' === \FeatherCache\Options::detectPreset( $v220Safe1 )
+	&& 'off' === $v220Safe1['js_mode']
+	&& 0 === (int) $v220Safe1['css_minify']
+	&& 1 === (int) $v220Safe1['page_cache']
+	&& \FeatherCache\Options::isSafeMode()
+	&& 'balanced' === $v220Snap1['preset']
+	&& 'balanced' === $v220Snap2['preset']
+	&& 'emergency_1' === $v220Snap2['reason']
+	&& ! array_key_exists( 'api_key', $v220Snap2['settings'] )
+);
+
+// Rotating API key while in safe mode must NOT be reverted on exitSafeMode().
+$v220NewKey = \FeatherCache\Options::rotateApiKey();
+$v220Exited = \FeatherCache\Options::exitSafeMode();
+check(
+	'v2.2.0/options: exitSafeMode() restores pre-emergency balanced config, clears safe_mode, and preserves newly rotated api_key',
+	! \FeatherCache\Options::isSafeMode()
+	&& 'balanced' === \FeatherCache\Options::detectPreset( $v220Exited )
+	&& $v220NewKey === $v220Exited['api_key']
+);
+
+// 21.2 KeyNormalizer & CacheRules ?noec=1 diagnostic bypass.
+check(
+	'v2.2.0/noec: KeyNormalizer detects ?noec=1 / bare ?noec / mixed query and hard-excludes path',
+	\FeatherCache\KeyNormalizer::isNoecQuery( 'noec=1' )
+	&& \FeatherCache\KeyNormalizer::isNoecQuery( 'noec' )
+	&& \FeatherCache\KeyNormalizer::isNoecQuery( 'foo=1&NOEC=true' )
+	&& ! \FeatherCache\KeyNormalizer::isNoecQuery( 'noec_other=1' )
+	&& \FeatherCache\KeyNormalizer::isHardExcludedPath( '/products/sofas/', 'noec=1' )
+);
+$_SERVER['REQUEST_URI'] = '/products/sofas/?noec=1';
+$v220NoecOpt = \FeatherCache\CacheRules::isOptimizableRequest( \FeatherCache\Options::all() );
+$_SERVER['REQUEST_URI'] = '/products/sofas/';
+$v220NormOpt = \FeatherCache\CacheRules::isOptimizableRequest( \FeatherCache\Options::all() );
+check(
+	'v2.2.0/noec: CacheRules::isOptimizableRequest() returns false for ?noec=1 and true for clean URL',
+	false === $v220NoecOpt && true === $v220NormOpt
+);
+
+// 21.3 Rest POST /settings (append, remove, preset, safe_mode, rollback, api_key immunity) + GET /status & /settings schemas.
+$v220MkReq = static function ( array $params ) {
+	return new class( $params ) {
+		private $p;
+		public function __construct( array $p ) { $this->p = $p; }
+		public function get_param( $k ) { return array_key_exists( $k, $this->p ) ? $this->p[ $k ] : null; }
+		public function get_json_params() { return $this->p; }
+	};
+};
+$v220KeyBeforeRest = \FeatherCache\Options::ensureApiKey();
+$v220RestAppend    = \FeatherCache\Rest::updateSettings(
+	$v220MkReq(
+		array(
+			'preset'   => 'turbo',
+			'append'   => array( 'js_delay_exclude' => array( 'swiper', 'custom-widget', 'wpforms' ) ),
+			'settings' => array( 'api_key' => 'evil_override_attempt' ),
+		)
+	)
+);
+$v220RestRemove    = \FeatherCache\Rest::updateSettings(
+	$v220MkReq( array( 'remove' => array( 'js_delay_exclude' => array( 'wpforms' ) ) ) )
+);
+$v220RestSafeOn    = \FeatherCache\Rest::updateSettings( $v220MkReq( array( 'safe_mode' => true ) ) );
+$v220RestSafeOff   = \FeatherCache\Rest::updateSettings( $v220MkReq( array( 'safe_mode' => false ) ) );
+$v220RestBadPreset = \FeatherCache\Rest::updateSettings( $v220MkReq( array( 'preset' => 'nonexistent' ) ) );
+$v220RestStatus    = \FeatherCache\Rest::status();
+$v220RestGetSett   = \FeatherCache\Rest::settings();
+check(
+	'v2.2.0/rest: POST /settings supports preset + deduplicated append/remove + safe_mode on/off + rejects invalid preset + never mutates api_key',
+	is_array( $v220RestAppend ) && ! empty( $v220RestAppend['ok'] )
+	&& false !== strpos( (string) $v220RestAppend['settings']['js_delay_exclude'], 'swiper' )
+	&& 1 === substr_count( (string) $v220RestAppend['settings']['js_delay_exclude'], 'custom-widget' )
+	&& $v220KeyBeforeRest === \FeatherCache\Options::ensureApiKey()
+	&& is_array( $v220RestRemove ) && false === strpos( (string) $v220RestRemove['settings']['js_delay_exclude'], 'wpforms' )
+	&& false !== strpos( (string) $v220RestRemove['settings']['js_delay_exclude'], 'swiper' )
+	&& is_array( $v220RestSafeOn ) && true === $v220RestSafeOn['safe_mode'] && 'cache_only' === $v220RestSafeOn['preset']
+	&& is_array( $v220RestSafeOff ) && false === $v220RestSafeOff['safe_mode'] && 'turbo' === $v220RestSafeOff['preset']
+	&& $v220RestBadPreset instanceof \WP_Error
+	&& 'noec=1' === ( $v220RestStatus['noec_param'] ?? '' )
+	&& isset( $v220RestGetSett['preset'], $v220RestGetSett['safe_mode'], $v220RestGetSett['has_snapshot'] )
+);
+
+// 21.4 Admin UI v2.2.0: 3 presets, 3-step guide, AI prompt copy, progressive <details>, all form keys intact, and flush-bottom .ec-save-bar (0px gap).
+ob_start();
+\FeatherCache\Admin::render();
+$v220AdminHtml = (string) ob_get_clean();
+$v220CssSrc    = (string) file_get_contents( FEATHERCACHE_DIR . 'includes/Assets/admin.css' );
+$v220JsSrc     = (string) file_get_contents( FEATHERCACHE_DIR . 'includes/Assets/admin.js' );
+check(
+	'v2.2.0/admin-ui: renders 3 presets, 3-step guide, ?noec=1 link, AI prompt copy buttons, progressive <details>, and flush-bottom .ec-save-bar (inset-block-end: 0)',
+	false !== strpos( $v220AdminHtml, 'value="turbo"' )
+	&& false !== strpos( $v220AdminHtml, 'value="balanced"' )
+	&& false !== strpos( $v220AdminHtml, 'value="cache_only"' )
+	&& false !== strpos( $v220AdminHtml, 'data-ec-copy-ai-prompt="with-key"' )
+	&& false !== strpos( $v220AdminHtml, 'ec-code-ai-prompt' )
+	&& false !== strpos( $v220AdminHtml, 'noec=1' )
+	&& false !== strpos( $v220AdminHtml, '<details class="ec-card ec-advanced">' )
+	&& false !== strpos( $v220JsSrc, 'data-ec-copy-ai-prompt' )
+	&& 1 === preg_match( '/\.ec-save-bar\s*\{[^}]*inset-block-end:\s*0\s*;/s', $v220CssSrc )
+	&& 0 === preg_match( '/\.ec-save-bar\s*\{[^}]*inset-block-end:\s*14px/s', $v220CssSrc )
 );
 
 // Clean up all M1 test globals before end-of-suite serve-test.php seed.

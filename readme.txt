@@ -4,7 +4,7 @@ Tags: performance, cache, pagespeed, brotli, lcp, core-web-vitals
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.1.9
+Stable tag: 2.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -32,6 +32,13 @@ EvolutionCache v2.1 面向全生态 WordPress 网站（Elementor / Hello Element
 2. 无需额外配置即可生效；后台左侧菜单 "EvolutionCache" 可查看状态、获取 AI 接管密钥或展开高级设置。
 
 == Changelog ==
+
+= 2.2.0 =
+* 新增 3 档一键性能预设（`极速双 100` / `稳健兼容模式` / `纯净缓存安全模式`）与「一键紧急安全模式（顶部 WP 工具栏 + 后台全局入口）」：切换前自动保存配置快照（保留原有排除名单与 API 密钥），出问题 3 秒止血并支持一键撤销还原
+* 新增 `?noec=1` 全链路诊断直出参数：`advanced-cache.php` 与 `HtmlPipeline` 彻底跳过缓存与全部 JS/CSS/图片前端改写，自动附加 `Cache-Control: no-store` 防 CDN 误缓存与 `X-FeatherCache: BYPASS (noec)` 响应头，3 秒分清问题归属
+* 升级 AI 接管为真正读写闭环：开放 `POST /wp-json/evolutioncache/v1/settings`（支持 `append`/`remove` 安全增量白名单、`preset` 切档、`safe_mode` 开关、`rollback` 回滚与白名单局部 `settings` 更新，严禁改密钥、自动存快照并刷新缓存）；后台新增「一键复制 AI 排障指令（含当前密钥/脱敏版）」与 WP-CLI `preset` / `safe-mode` / `rollback` 子命令
+* 全面重构后台信息架构（渐进式披露）：总览页 C 位提供 3 档预设与「出问题怎么 3 步排查」速查卡；「缓存与排除」和「加速开关与白名单」按小白高频排查顺位重排（JS → CSS → 图片），将 24 项低频专家参数优雅折叠入抽屉，降低认知负担同时完整保留全部 46 项配置提交
+* 修复后台底部保存设置栏（`.ec-save-bar`）悬浮留缝露底 UI 缺陷：改为 `inset-block-end: 0` 无缝贴底吸底栏
 
 = 2.1.9 =
 * 修复 `Opt\Js` 延迟运行时全局重派 `DOMContentLoaded`/`load`/`pageshow` 导致已执行非延迟脚本二次初始化（菜单/灯箱/折叠双绑失效）的问题：改为仅对本次延迟执行阶段新注册的回调定向触发（含 `DOMContentLoaded` 内链式注册的 `load` 与标准 `PageTransitionEvent`）；同步保留 `integrity`/`referrerpolicy`/CSP `nonce`、防脱离节点卡顿，并对已 `defer` 或内联活态的语言切换/菜单/弹窗跳过捕获阻塞；新增 `script_loader_tag` 原始句柄识别（WP Hide 混淆 `trp-frontend-language-switcher`/导航/灯箱脚本仍自动 `defer` 并彻底剥离内部标记）、多内联脚本传递依赖闭包（被保留内联脚本调用的同页零依赖 helper 函数自动联动保留），以及 `scrollY > 40` 被动滚动唤醒与 `<=12KB` 纯 DOM 交互渲染器原地保留

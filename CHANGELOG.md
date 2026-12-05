@@ -3,6 +3,27 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.2.0] - 2026-12-05
+
+### Added / 新增
+- **3-Tier One-Click Presets, Emergency Safe Mode & Automatic Rollback Snapshots (`Options` + `Admin` + `Cli`)**:
+  - Added curated presets (`turbo` 极速双 100 / `balanced` 稳健兼容模式 / `cache_only` 纯净缓存) that never overwrite user exclusions (`exclude_urls`, `js_delay_exclude`, `css_exclude`, etc.) or `api_key`.
+  - Added 1-click **Emergency Safe Mode** in both the WordPress Admin Bar (frontend & wp-admin, with highlighted active indicator) and the plugin header/overview, automatically snapshotting pre-emergency settings (`feathercache_settings_snapshot`, strictly excluding `api_key`) and restoring cleanly on exit or rollback.
+  - Added WP-CLI subcommands: `wp evolutioncache preset <turbo|balanced|cache_only>`, `wp evolutioncache safe-mode <on|off>`, and `wp evolutioncache rollback`.
+- **Diagnostic Raw Passthrough Parameter (`?noec=1`) (`KeyNormalizer` + `advanced-cache.php` + `HtmlPipeline`)**:
+  - Visiting any URL with `?noec=1` (or `?noec`) completely bypasses full-page cache and all CSS/JS/image/font rewrites, emitting `Cache-Control: no-store, no-cache, must-revalidate, max-age=0` (preventing CDN/proxy caching) and `X-FeatherCache: BYPASS (noec)`.
+  - Added a direct frontend Admin Bar shortcut (`原样无优化对比 (?noec=1)`) and Overview homepage comparison link.
+- **Writable AI Self-Healing REST API (`POST /wp-json/evolutioncache/v1/settings`) & One-Click AI Prompt (`Rest` + `Admin`)**:
+  - Upgraded `/settings` to support `POST` via `X-EvolutionCache-Key` / `manage_options` with strict whitelist validation (`Options::patch()`, never allowing `api_key` mutation), automatic pre-change snapshot saving, cache refresh (`flush` / `purge_urls`), and ergonomic actions: `append`/`remove` (deduplicated rule-line updates without clobbering existing exclusions), `preset`, `safe_mode`, `rollback`, and partial `settings`.
+  - Enriched `GET /status` and `GET /settings` with `preset`, `safe_mode`, `has_snapshot`, `snapshot_saved_at`, and `noec_param`.
+  - Added a **One-Click Copy AI Troubleshooting Prompt** card in the AI Takeover tab (masked in DOM to prevent shoulder-surfing, with instant live-key clipboard injection or masked copy).
+
+### Improved & Fixed / 优化与修复
+- **Beginner-First Admin Information Architecture (`Admin` + `admin.css`)**:
+  - Reordered all 4 tabs around real troubleshooting & business flow: Overview leads with 3-tier presets + 3-step troubleshooting card; Cache & Exclusions surfaces everyday switches + page exclusions while collapsing 13 low-level server/query controls; Frontend tab prioritizes JS → CSS → Images with whitelists up front and collapses expert sub-options into progressive `<details>` drawers (all 46 settings remain intact inside the single `<form>`).
+- **Fixed Sticky Save Bar Bottom-Edge Gap UI Bug (`admin.css`)**:
+  - Docked `.ec-save-bar` flush to the viewport bottom (`inset-block-end: 0; border-block-end: 0; border-radius: var(--ec-radius) var(--ec-radius) 0 0`) with a subtle upward shadow, eliminating the 14px gap where scrolled content previously peeked underneath.
+
 ## [2.1.9] - 2026-12-05
 
 ### Fixed / 修复

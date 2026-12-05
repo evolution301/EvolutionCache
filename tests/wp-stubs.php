@@ -162,6 +162,21 @@ function checked( $checked, $current = true, $display = true ) {
 	if ( $display ) { echo $res; }
 	return $res;
 }
+function disabled( $disabled, $current = true, $display = true ) {
+	$res = ( (string) $disabled === (string) $current ) ? ' disabled="disabled"' : '';
+	if ( $display ) { echo $res; }
+	return $res;
+}
+function add_query_arg( $key, $val = '', $url = '' ) {
+	if ( is_array( $key ) ) {
+		$target = (string) $val;
+		$sep    = false === strpos( $target, '?' ) ? '?' : '&';
+		return $target . $sep . http_build_query( $key );
+	}
+	$target = (string) $url;
+	$sep    = false === strpos( $target, '?' ) ? '?' : '&';
+	return $target . $sep . rawurlencode( (string) $key ) . '=' . rawurlencode( (string) $val );
+}
 function wp_nonce_field( $action = -1, $name = '_wpnonce', $referer = true, $display = true ) {
 	$out = '<input type="hidden" name="' . esc_attr( $name ) . '" value="testnonce" />';
 	if ( $referer ) {

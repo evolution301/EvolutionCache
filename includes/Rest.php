@@ -103,9 +103,16 @@ final class Rest {
 			'evolutioncache/v1',
 			'/settings',
 			array(
-				'methods'             => 'GET',
-				'permission_callback' => array( __CLASS__, 'canManage' ),
-				'callback'            => array( __CLASS__, 'settings' ),
+				array(
+					'methods'             => 'GET',
+					'permission_callback' => array( __CLASS__, 'canManage' ),
+					'callback'            => array( __CLASS__, 'settings' ),
+				),
+				array(
+					'methods'             => 'POST',
+					'permission_callback' => array( __CLASS__, 'canManage' ),
+					'callback'            => array( __CLASS__, 'updateSettings' ),
+				),
 			)
 		);
 	}
@@ -217,11 +224,18 @@ final class Rest {
 			$dropin = ( defined( 'WP_CACHE' ) && constant( 'WP_CACHE' ) ) ? 'active' : 'no-wp-cache';
 		}
 
+		$snap = Options::getSnapshot();
+
 		return rest_ensure_response(
 			array(
 				'plugin'             => 'EvolutionCache',
 				'version'            => FEATHERCACHE_VERSION,
 				'update'             => class_exists( __NAMESPACE__ . '\\Updater' ) ? Updater::status() : array(),
+				'preset'             => Options::detectPreset( $sett ),
+				'safe_mode'          => Options::isSafeMode(),
+				'has_snapshot'       => null !== $snap,
+				'snapshot_saved_at'  => null !== $snap ? (int) $snap['saved_at'] : 0,
+				'noec_param'         => 'noec=1',
 				'page_cache'         => empty( $sett['page_cache'] ) ? 'off' : 'on',
 				'dropin'             => $dropin,
 				'js_mode'            => $sett['js_mode'],
@@ -246,15 +260,16 @@ final class Rest {
 				'cron_health'        => $warmer['cron_health'] ?? Warmer::cronHealth(),
 				'warmer'             => $warmer,
 				'endpoints'          => array(
-					'status'       => rest_url( 'evolutioncache/v1/status' ),
-					'flush'        => rest_url( 'evolutioncache/v1/flush' ),
-					'purge'        => rest_url( 'evolutioncache/v1/purge' ),
-					'warm'         => rest_url( 'evolutioncache/v1/warm' ),
-					'warmer'       => rest_url( 'evolutioncache/v1/warmer' ),
-					'warmer_tick'  => rest_url( 'evolutioncache/v1/warmer/tick' ),
-					'images_tick'  => rest_url( 'evolutioncache/v1/images/tick' ),
-					'critical_css' => rest_url( 'evolutioncache/v1/critical-css' ),
-					'settings'     => rest_url( 'evolutioncache/v1/settings' ),
+					'status'          => rest_url( 'evolutioncache/v1/status' ),
+					'flush'           => rest_url( 'evolutioncache/v1/flush' ),
+					'purge'           => rest_url( 'evolutioncache/v1/purge' ),
+					'warm'            => rest_url( 'evolutioncache/v1/warm' ),
+					'warmer'          => rest_url( 'evolutioncache/v1/warmer' ),
+					'warmer_tick'     => rest_url( 'evolutioncache/v1/warmer/tick' ),
+					'images_tick'     => rest_url( 'evolutioncache/v1/images/tick' ),
+					'critical_css'    => rest_url( 'evolutioncache/v1/critical-css' ),
+					'settings'        => rest_url( 'evolutioncache/v1/settings' ),
+					'settings_update' => 'POST ' . rest_url( 'evolutioncache/v1/settings' ),
 				),
 			)
 		);
@@ -572,17 +587,237 @@ final class Rest {
 	}
 
 	/**
-	 * GET /evolutioncache/v1/settings — current settings (read-only, API key masked).
+	 * GET /evolutioncache/v1/settings — current settings (API key masked) + preset/safe-mode/snapshot state.
 	 */
 	public static function settings() {
-		$s = Options::all();
+		$s    = Options::all();
+		$snap = Options::getSnapshot();
 		unset( $s['api_key'] );
 		$s['api_key_configured'] = '' !== Options::maskedApiKey();
 		$s['api_key_masked']     = Options::maskedApiKey();
 
 		return rest_ensure_response(
 			array(
-				'settings' => $s,
+				'preset'            => Options::detectPreset(),
+				'safe_mode'         => Options::isSafeMode(),
+				'has_snapshot'      => null !== $snap,
+				'snapshot_saved_at' => null !== $snap ? (int) $snap['saved_at'] : 0,
+				'snapshot_reason'   => null !== $snap ? (string) $snap['reason'] : '',
+				'settings'          => $s,
+			)
+		);
+	}
+
+	/**
+	 * POST /evolutioncache/v1/settings — AI-safe whitelist settings patch, preset switcher,
+	 * emergency safe-mode toggle, rule-line append/remove, and snapshot rollback.
+	 *
+	 * Never allows mutating `api_key`. Automatically snapshots pre-change settings so any
+	 * AI adjustment can be undone in one click or one API call (`{"rollback": true}`).
+	 *
+	 * Supported JSON body fields:
+	 *  - safe_mode  (bool)   : true -> snapshot + cache_only; false -> restore snapshot
+	 *  - rollback   (bool)   : true -> restore latest snapshot
+	 *  - preset     (string) : "turbo" | "balanced" | "cache_only"
+	 *  - settings   (object) : partial whitelist of Options::defaults() keys (never api_key)
+	 *  - append     (object) : deduplicated line append for rule keys (js_delay_exclude, css_exclude, exclude_urls, ...)
+	 *  - remove     (object) : line removal for rule keys
+	 *  - flush      (bool)   : auto-flush page cache when rendering settings change (default true)
+	 *  - purge_urls (array)  : optional precision URL purge when flush is explicitly false
+	 *
+	 * @param \WP_REST_Request $request
+	 */
+	public static function updateSettings( $request ) {
+		if ( ! is_object( $request ) || ! method_exists( $request, 'get_param' ) ) {
+			return new \WP_Error( 'ec_invalid_request', 'Invalid REST request.', array( 'status' => 400 ) );
+		}
+
+		$before        = Options::all();
+		$validDefaults = Options::defaults();
+		unset( $validDefaults['api_key'] );
+
+		$rawRollback = $request->get_param( 'rollback' );
+		$rawSafeMode = $request->get_param( 'safe_mode' );
+		$rawPreset   = $request->get_param( 'preset' );
+		$rawSettings = $request->get_param( 'settings' );
+		$rawAppend   = $request->get_param( 'append' );
+		$rawRemove   = $request->get_param( 'remove' );
+		$rawFlush    = $request->get_param( 'flush' );
+		$rawPurge    = $request->get_param( 'purge_urls' );
+
+		// Also allow direct top-level whitelist keys for ergonomic single-field AI patches.
+		$directPatch = array();
+		if ( method_exists( $request, 'get_json_params' ) ) {
+			$jsonBody = $request->get_json_params();
+			if ( is_array( $jsonBody ) ) {
+				foreach ( $jsonBody as $k => $v ) {
+					if ( array_key_exists( (string) $k, $validDefaults ) ) {
+						$directPatch[ (string) $k ] = $v;
+					}
+				}
+			}
+		}
+
+		$hasRollback = ! empty( $rawRollback );
+		$hasSafeMode = null !== $rawSafeMode && '' !== $rawSafeMode;
+		$hasPreset   = is_string( $rawPreset ) && '' !== trim( $rawPreset );
+		$hasSettings = ( is_array( $rawSettings ) && ! empty( $rawSettings ) ) || ! empty( $directPatch );
+		$hasAppend   = is_array( $rawAppend ) && ! empty( $rawAppend );
+		$hasRemove   = is_array( $rawRemove ) && ! empty( $rawRemove );
+
+		if ( ! $hasRollback && ! $hasSafeMode && ! $hasPreset && ! $hasSettings && ! $hasAppend && ! $hasRemove ) {
+			return new \WP_Error(
+				'ec_empty_update',
+				'Provide at least one of: safe_mode, rollback, preset, settings, append, or remove.',
+				array( 'status' => 400 )
+			);
+		}
+
+		if ( $hasPreset ) {
+			$presetSlug = sanitize_key( $rawPreset );
+			$allPresets = Options::presets();
+			if ( ! isset( $allPresets[ $presetSlug ] ) ) {
+				return new \WP_Error(
+					'ec_invalid_preset',
+					'Invalid preset. Allowed: turbo, balanced, cache_only.',
+					array( 'status' => 400 )
+				);
+			}
+		} else {
+			$presetSlug = '';
+		}
+
+		$prevSuppress = class_exists( Admin::class ) ? Admin::$suppressAutoFlush : false;
+		if ( class_exists( Admin::class ) ) {
+			Admin::$suppressAutoFlush = true;
+		}
+
+		$snapSaved = false;
+		try {
+			if ( $hasRollback ) {
+				$restored = Options::restoreSnapshot();
+				if ( null === $restored ) {
+					return new \WP_Error( 'ec_no_snapshot', 'No saved settings snapshot available to restore.', array( 'status' => 400 ) );
+				}
+				$snapSaved = true;
+			} elseif ( $hasSafeMode ) {
+				$wantSafe = filter_var( $rawSafeMode, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE );
+				if ( null === $wantSafe ) {
+					$wantSafe = ! empty( $rawSafeMode );
+				}
+				if ( $wantSafe ) {
+					Options::enterSafeMode( 'rest_api' );
+				} else {
+					Options::exitSafeMode();
+				}
+				$snapSaved = true;
+			} elseif ( $hasPreset ) {
+				Options::applyPreset( $presetSlug, true, 'rest_preset_' . $presetSlug );
+				$snapSaved = true;
+			}
+
+			if ( $hasSettings || $hasAppend || $hasRemove ) {
+				$patch = array();
+				if ( ! empty( $directPatch ) ) {
+					$patch = array_merge( $patch, $directPatch );
+				}
+				if ( is_array( $rawSettings ) ) {
+					foreach ( $rawSettings as $k => $v ) {
+						$ks = (string) $k;
+						if ( array_key_exists( $ks, $validDefaults ) ) {
+							$patch[ $ks ] = $v;
+						}
+					}
+				}
+				$working = Options::all();
+				if ( ! empty( $patch ) ) {
+					$working = array_merge( $working, $patch );
+				}
+				if ( $hasAppend ) {
+					$appended = Options::buildAppendedRules( $rawAppend, $working );
+					$patch    = array_merge( $patch, $appended );
+					$working  = array_merge( $working, $appended );
+				}
+				if ( $hasRemove ) {
+					$removed = Options::buildRemovedRules( $rawRemove, $working );
+					$patch   = array_merge( $patch, $removed );
+				}
+
+				if ( ! empty( $patch ) ) {
+					if ( ! $snapSaved ) {
+						Options::saveSnapshot( 'rest_patch', $before );
+					}
+					$updated = Options::patch( $patch );
+					if ( Options::isSafeMode() && 'cache_only' !== Options::detectPreset( $updated ) ) {
+						Options::clearSafeModeFlag();
+					}
+				}
+			}
+		} finally {
+			if ( class_exists( Admin::class ) ) {
+				Admin::$suppressAutoFlush = $prevSuppress;
+			}
+		}
+
+		$after       = Options::all();
+		$changedKeys = array();
+		$needsFlush  = false;
+		$nonFlush    = class_exists( Admin::class ) ? Admin::NON_FLUSH_KEYS : array( 'api_key', 'warmer_enabled', 'warmer_limit', 'purge_mode', 'purge_on_save', 'github_updates' );
+		foreach ( array_keys( $validDefaults ) as $k ) {
+			if ( ( $before[ $k ] ?? null ) !== ( $after[ $k ] ?? null ) ) {
+				$changedKeys[] = $k;
+				if ( ! in_array( $k, $nonFlush, true ) ) {
+					$needsFlush = true;
+				}
+			}
+		}
+
+		Dropin::writeConfig();
+		Dropin::ensureRuntime( true );
+		Warmer::syncSchedule();
+
+		$explicitFlush = ( null !== $rawFlush && '' !== $rawFlush )
+			? (bool) filter_var( $rawFlush, FILTER_VALIDATE_BOOLEAN )
+			: null;
+		$didFlush      = false;
+		$purgedUrls    = array();
+
+		if ( true === $explicitFlush || ( null === $explicitFlush && $needsFlush ) ) {
+			CacheStore::flush( false );
+			$didFlush = true;
+		} elseif ( is_array( $rawPurge ) && ! empty( $rawPurge ) ) {
+			$cleanUrls = array();
+			foreach ( array_slice( $rawPurge, 0, 100 ) as $u ) {
+				if ( is_string( $u ) ) {
+					$u = trim( $u );
+					if ( '' !== $u && ( ( '/' === $u[0] && 0 !== strpos( $u, '//' ) ) || Warmer::isOwnUrl( $u ) ) ) {
+						$cleanUrls[] = $u;
+					}
+				}
+			}
+			if ( ! empty( $cleanUrls ) ) {
+				$pRes       = PurgeIndex::purgeUrls( $cleanUrls, false );
+				$purgedUrls = (array) ( $pRes['urls'] ?? array() );
+			}
+		}
+
+		$snap = Options::getSnapshot();
+		unset( $after['api_key'] );
+		$after['api_key_configured'] = '' !== Options::maskedApiKey();
+		$after['api_key_masked']     = Options::maskedApiKey();
+
+		return rest_ensure_response(
+			array(
+				'ok'                => true,
+				'action'            => 'settings_update',
+				'preset'            => Options::detectPreset(),
+				'safe_mode'         => Options::isSafeMode(),
+				'has_snapshot'      => null !== $snap,
+				'snapshot_saved_at' => null !== $snap ? (int) $snap['saved_at'] : 0,
+				'changed_keys'      => $changedKeys,
+				'flushed'           => $didFlush,
+				'purged_urls'       => $purgedUrls,
+				'settings'          => $after,
 			)
 		);
 	}

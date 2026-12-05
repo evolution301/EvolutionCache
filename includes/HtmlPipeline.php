@@ -62,6 +62,44 @@ final class HtmlPipeline {
 			return; // Every module disabled — do not buffer at all.
 		}
 
+		// Emit explicit diagnostic bypass headers for `?noec=1` even when drop-in is inactive,
+		// and lock `Cache-Control: no-store` late in WP's header lifecycle so themes/CDNs never cache it.
+		$reqParsed = KeyNormalizer::parseRequestUri( isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '' );
+		if ( null !== $reqParsed && KeyNormalizer::isNoecQuery( $reqParsed['query'] ) ) {
+			$emitNoecHeaders = static function () use ( $sett ): void {
+				if ( ! headers_sent() ) {
+					header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0', true );
+					header( 'Pragma: no-cache', true );
+					if ( ! empty( $sett['serve_header'] ) ) {
+						header( 'X-FeatherCache: BYPASS (noec)', true );
+					}
+				}
+			};
+			$emitNoecHeaders();
+			if ( function_exists( 'add_filter' ) ) {
+				add_filter(
+					'wp_headers',
+					static function ( $headers ) use ( $sett ) {
+						if ( ! is_array( $headers ) ) {
+							$headers = array();
+						}
+						$headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0';
+						$headers['Pragma']        = 'no-cache';
+						if ( ! empty( $sett['serve_header'] ) ) {
+							$headers['X-FeatherCache'] = 'BYPASS (noec)';
+						}
+						return $headers;
+					},
+					999999
+				);
+			}
+			if ( function_exists( 'add_action' ) ) {
+				add_action( 'send_headers', $emitNoecHeaders, 999999 );
+				add_action( 'template_redirect', $emitNoecHeaders, 999999 );
+			}
+			return;
+		}
+
 		// v2.0 decouples frontend optimization from page_cache=0 via CacheRules::isOptimizableRequest().
 		if ( method_exists( CacheRules::class, 'isOptimizableRequest' ) ) {
 			if ( ! CacheRules::isOptimizableRequest( $sett ) ) {

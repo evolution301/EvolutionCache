@@ -90,7 +90,15 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 		return;
 	}
 	if ( '' !== $query ) {
-		if ( 1 === preg_match( '/(^|&)(?:feed|sitemap|preview|preview_id|preview_nonce|download_file|trp-edit-translation|customize_changeset_uuid|customize_theme|customize_messenger_channel|wp_scrape_key|rest_route|wc-ajax|elementor-preview|elementor_library|elementor_ajax|fl_builder|et_fb|bricks|vc_editable)(?:=|&|$)/i', $query ) ) {
+		// Explicit diagnostic bypass (`?noec=1` or `?noec`): skip cache & all frontend rewrites with no-store.
+		if ( 1 === preg_match( '/(^|&)noec(?:=|&|$)/i', $query ) ) {
+			if ( ! headers_sent() ) {
+				header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0' );
+				header( 'X-FeatherCache: BYPASS (noec)' );
+			}
+			return;
+		}
+		if ( 1 === preg_match( '/(^|&)(?:feed|sitemap|preview|preview_id|preview_nonce|download_file|trp-edit-translation|customize_changeset_uuid|customize_theme|customize_messenger_channel|wp_scrape_key|rest_route|wc-ajax|elementor-preview|elementor_library|elementor_ajax|fl_builder|et_fb|bricks|vc_editable|noec)(?:=|&|$)/i', $query ) ) {
 			return;
 		}
 		if ( 1 === preg_match( '/(^|&)(?:post_type=elementor_library|action=elementor(?:_ajax)?)(?:&|$)/i', $query ) ) {
@@ -117,6 +125,7 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 			'et_fb'                       => true,
 			'bricks'                      => true,
 			'vc_editable'                 => true,
+			'noec'                        => true,
 		);
 		foreach ( explode( '&', $query ) as $pair ) {
 			if ( '' === $pair ) {

@@ -506,6 +506,21 @@ check_serve(
 	&& 'HIT (d)' === fc_hdr( $rV219ArHome, 'x-feathercache' )
 );
 
+// --- Scenario N: v2.2.0 ?noec=1 diagnostic bypass in drop-in (no-store + BYPASS (noec) + skips cached page) ---
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/noec-test/', '<html><body>CACHED_NOEC_PAGE</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/noec-test/' ) );
+$rNoecHit  = fc_http_req( $port, 'GET', '/noec-test/', array( 'Accept-Encoding' => 'identity' ) );
+$rNoecByp  = fc_http_req( $port, 'GET', '/noec-test/?noec=1', array( 'Accept-Encoding' => 'identity' ) );
+$rNoecBare = fc_http_req( $port, 'GET', '/noec-test/?foo=1&noec', array( 'Accept-Encoding' => 'identity' ) );
+check_serve(
+	'serve/v2.2.0: ?noec=1 and ?foo=1&noec bypass drop-in with BYPASS (noec) + no-store while clean URL stays HIT (d)',
+	200 === $rNoecHit['status'] && '<html><body>CACHED_NOEC_PAGE</body></html>' === $rNoecHit['body'] && 'HIT (d)' === fc_hdr( $rNoecHit, 'x-feathercache' )
+	&& 'FC-MISS' === $rNoecByp['body']
+	&& 'BYPASS (noec)' === fc_hdr( $rNoecByp, 'x-feathercache' )
+	&& false !== strpos( fc_hdr( $rNoecByp, 'cache-control' ), 'no-store' )
+	&& 'FC-MISS' === $rNoecBare['body']
+	&& 'BYPASS (noec)' === fc_hdr( $rNoecBare, 'x-feathercache' )
+);
+
 $GLOBALS['__home_base'] = 'https://example.test';
 unset( $GLOBALS['__options']['trp_settings'], $GLOBALS['__options']['icl_sitepress_settings'], $GLOBALS['__options']['trp_ald_settings'] );
 \FeatherCache\Dropin::writeConfig();

@@ -1,13 +1,13 @@
 # AGENTS.md — AI takeover guide for EvolutionCache / EvolutionCache AI 接管指南
 
 This file teaches AI agents (Codex, ZCode, Claude Code, WorkBuddy, Cursor, …) how to
-manage the **EvolutionCache** (v2.1) WordPress plugin safely. 本文指导 AI 代理管理 EvolutionCache v2.1 插件。
+manage the **EvolutionCache** (v2.2) WordPress plugin safely. 本文指导 AI 代理管理 EvolutionCache v2.2 插件。
 
 ---
 
 ## 1. What this plugin is / 插件简介
 
-EvolutionCache v2.1 is a lightweight full-page cache + dual-100 front-end optimizer built
+EvolutionCache v2.2 is a lightweight full-page cache + dual-100 front-end optimizer built
 for universal WordPress sites (Elementor / Hello Elementor, Gutenberg / FSE, GeneratePress,
 Astra, Kadence, WooCommerce, TranslatePress / WPML / Polylang, and AI-built landing pages).
 All user-facing operations are available through two machine interfaces:
@@ -34,7 +34,11 @@ rotates the internal SWR revalidation HMAC secret).
 | `/warmer/tick` | POST | Execute one bounded autonomous warmer slice (`{"budget": 6, "async": false, "clientWarmed": [...]}`), piggyback-advance pending image transcoding when warmer is idle, or drive client-assisted warming when loopback is blocked (accepts HMAC-signed internal loopback headers) |
 | `/images/tick` | POST | Execute one bounded zero-SQL proactive `uploads/` scan + multi-breakpoint AVIF/WebP transcoding slice (`{"budget": 12, "async": false}`; also accepts 30s HMAC-signed `X-EC-Loopback-Ts` + `X-EC-Loopback-Sig` headers) |
 | `/critical-css` | POST | Push Mode B precomputed Critical CSS for a path: `{"path": "/", "css": "...", "mobile": false}` (sanitized, capped 64KB, soft-purges path) |
-| `/settings` | GET | Current settings (read-only; `api_key` is masked, never returned in plaintext) |
+| `/settings` | GET | Current settings + `preset`, `safe_mode`, `has_snapshot` (`api_key` is masked, never returned in plaintext) |
+| `/settings` | POST | AI-safe settings tuning: `{"append":{"js_delay_exclude":["swiper"]}}`, `{"remove":{...}}`, `{"preset":"turbo|balanced|cache_only"}`, `{"safe_mode":true|false}`, `{"rollback":true}`, or partial `{"settings":{...}}` (auto-snapshots before change, never mutates `api_key`, auto-flushes or precision `purge_urls`) |
+
+Diagnostic bypass URL parameter / 原样无优化对比参数:
+Append `?noec=1` to any site URL to bypass page cache and ALL CSS/JS/image/font rewrites (`X-FeatherCache: BYPASS (noec)`, `Cache-Control: no-store`). Compare `<url>` vs `<url>?noec=1` first before tuning exclusions.
 
 Examples / 示例:
 
@@ -61,6 +65,9 @@ wp evolutioncache status                              # version, drop-in, WP_CAC
 wp evolutioncache purge /page-a/ /ar/page-a/ [--soft] # targeted URL + variant invalidation
 wp evolutioncache flush [--assets]                    # hard purge all cached pages (+ optional assets/)
 wp evolutioncache warm --limit=200 --budget=0 --reset # cursor-based warm-up (budget=0 unlimited in CLI)
+wp evolutioncache preset <turbo|balanced|cache_only>  # switch preset (auto-saves snapshot + flushes)
+wp evolutioncache safe-mode <on|off>                  # toggle Emergency Safe Mode (pure cache_only / restore snapshot)
+wp evolutioncache rollback                            # restore latest saved settings snapshot
 wp evolutioncache config                              # rewrite config.json v3 & refresh standalone drop-in
 ```
 

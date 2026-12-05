@@ -5,6 +5,9 @@
  *   wp evolutioncache flush [--assets]
  *   wp evolutioncache purge <url>... [--soft]
  *   wp evolutioncache warm [--limit=200] [--budget=0] [--reset]
+ *   wp evolutioncache preset <turbo|balanced|cache_only>
+ *   wp evolutioncache safe-mode <on|off>
+ *   wp evolutioncache rollback
  *   wp evolutioncache config
  *
  * (`wp feathercache ...` works as a legacy alias.)
@@ -104,6 +107,43 @@ final class Cli {
 				Dropin::writeConfig();
 				Dropin::ensureRuntime( true );
 				\WP_CLI::success( 'Runtime config & drop-in refreshed.' );
+				break;
+
+			case 'preset':
+				$slug = isset( $args[1] ) ? sanitize_key( $args[1] ) : '';
+				if ( null === Options::applyPreset( $slug, true, 'cli_preset_' . $slug ) ) {
+					\WP_CLI::error( 'Usage: wp evolutioncache preset <turbo|balanced|cache_only>' );
+				}
+				CacheStore::flush( false );
+				Dropin::writeConfig();
+				Dropin::ensureRuntime( true );
+				\WP_CLI::success( 'Preset applied: ' . $slug . ' (snapshot saved, cache flushed).' );
+				break;
+
+			case 'safe-mode':
+				$mode = isset( $args[1] ) ? strtolower( trim( (string) $args[1] ) ) : '';
+				if ( 'on' === $mode || '1' === $mode || 'enable' === $mode ) {
+					Options::enterSafeMode( 'cli_safe_mode' );
+					CacheStore::flush( false );
+					Dropin::writeConfig();
+					\WP_CLI::success( 'Emergency Safe Mode ENABLED (pure cache_only, snapshot saved, cache flushed).' );
+				} elseif ( 'off' === $mode || '0' === $mode || 'disable' === $mode ) {
+					Options::exitSafeMode();
+					CacheStore::flush( false );
+					Dropin::writeConfig();
+					\WP_CLI::success( 'Emergency Safe Mode DISABLED (restored snapshot, cache flushed).' );
+				} else {
+					\WP_CLI::error( 'Usage: wp evolutioncache safe-mode <on|off>' );
+				}
+				break;
+
+			case 'rollback':
+				if ( null === Options::restoreSnapshot() ) {
+					\WP_CLI::error( 'No saved settings snapshot available to restore.' );
+				}
+				CacheStore::flush( false );
+				Dropin::writeConfig();
+				\WP_CLI::success( 'Previous settings snapshot restored and cache flushed.' );
 				break;
 
 			case 'check-update':

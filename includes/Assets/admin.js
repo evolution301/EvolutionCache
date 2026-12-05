@@ -294,6 +294,24 @@
 				return;
 			}
 
+			// One-click AI troubleshooting prompt copy (masked or with live API key injected at copy time).
+			var copyAiBtn = target.closest('[data-ec-copy-ai-prompt]');
+			if (copyAiBtn) {
+				var promptPre = document.getElementById('ec-code-ai-prompt');
+				if (promptPre) {
+					var promptText = promptPre.textContent || '';
+					if (copyAiBtn.getAttribute('data-ec-copy-ai-prompt') === 'with-key') {
+						var keyVault = document.querySelector('[data-ec-key-vault]');
+						var liveKey = keyVault ? (keyVault.getAttribute('data-ec-key') || '') : '';
+						if (liveKey) {
+							promptText = promptText.replace(/YOUR_EVOLUTIONCACHE_API_KEY/g, liveKey);
+						}
+					}
+					copyText(promptText, copyAiBtn);
+				}
+				return;
+			}
+
 			// Generic code snippet copy button.
 			var copyCodeBtn = target.closest('[data-ec-copy-target]');
 			if (copyCodeBtn) {
