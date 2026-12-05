@@ -65,6 +65,71 @@ jobs:
           print(f'Verified evolutioncache.zip ({len(names)} entries)')
           PY
 
+      - name: Generate structured Chinese release notes
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VER: ${{ steps.meta.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess
+
+          tag = os.environ['TAG']
+          ver = os.environ['VER']
+
+          # 1. Extract bullet points for this version from readme.txt (primary Chinese source).
+          bullets = []
+          readme = open('readme.txt', encoding='utf-8').read()
+          m = re.search(r'^=\s*' + re.escape(ver) + r'\s*=\s*\n(.*?)(?=^=\s*[0-9]|\Z)', readme, re.M | re.S)
+          if m:
+              for line in m.group(1).splitlines():
+                  line = line.strip()
+                  if line.startswith('* '):
+                      bullets.append('- ' + line[2:].strip())
+                  elif line.startswith('- '):
+                      bullets.append(line)
+
+          # 2. Fallback to CHANGELOG.md if readme.txt didn't have bullets.
+          if not bullets and os.path.exists('CHANGELOG.md'):
+              cl = open('CHANGELOG.md', encoding='utf-8').read()
+              m2 = re.search(r'^##\s*\[' + re.escape(ver) + r'\][^\n]*\n(.*?)(?=^##\s*\[|\Z)', cl, re.M | re.S)
+              if m2:
+                  body = m2.group(1).strip()
+                  if body:
+                      bullets = [body]
+
+          if not bullets:
+              raise SystemExit(f'ERROR: Missing changelog entries for {ver} in readme.txt / CHANGELOG.md! Refusing to publish empty release notes.')
+
+          # Resolve previous tag for comparison link.
+          tags = subprocess.check_output(['git', 'tag', '--sort=-v:refname'], text=True).splitlines()
+          prev_tag = ''
+          if tag in tags:
+              idx = tags.index(tag)
+              if idx + 1 < len(tags):
+                  prev_tag = tags[idx + 1]
+
+          sha_line = open('/tmp/fc-release/evolutioncache.zip.sha256', encoding='utf-8').read().strip().split()[0]
+          compare_line = (
+              f'- 完整代码变更对比：[`{prev_tag}...{tag}`](https://github.com/evolution301/EvolutionCache/compare/{prev_tag}...{tag})\n'
+              if prev_tag else ''
+          )
+
+          notes = (
+              f'## EvolutionCache {tag} 更新说明\n\n'
+              f'### 本次更新内容\n'
+              + '\n'.join(bullets)
+              + '\n\n### 安装与升级方式\n'
+              '- **已有站点升级（推荐）**：在 WordPress 后台 **插件 → 已安装的插件** 或 **EvolutionCache → 总览与快速控制** 一键更新（开启 WP 自动更新的站点会自动升级并无损刷新缓存）。\n'
+              '- **全新安装**：下载下方附件中的 **`evolutioncache.zip`**，在 WordPress 后台 **插件 → 安装插件 → 上传插件** 上传并启用即可。\n\n'
+              '### 安装包校验与历史\n'
+              f'- `evolutioncache.zip` SHA-256：`{sha_line}`\n'
+              + compare_line
+              + '- 完整更新日志：[`CHANGELOG.md`](https://github.com/evolution301/EvolutionCache/blob/main/CHANGELOG.md)\n'
+          )
+          open('/tmp/fc-release/RELEASE_NOTES.md', 'w', encoding='utf-8').write(notes)
+          print(notes)
+          PY
+
       - name: Publish GitHub Release with evolutioncache.zip
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -73,10 +138,11 @@ jobs:
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" /tmp/fc-release/evolutioncache.zip /tmp/fc-release/evolutioncache.zip.sha256 --clobber
+            gh release edit "$TAG" --title "EvolutionCache ${TAG}" --notes-file /tmp/fc-release/RELEASE_NOTES.md
           else
             gh release create "$TAG" \
               /tmp/fc-release/evolutioncache.zip \
               /tmp/fc-release/evolutioncache.zip.sha256 \
               --title "EvolutionCache ${TAG}" \
-              --generate-notes
+              --notes-file /tmp/fc-release/RELEASE_NOTES.md
           fi
