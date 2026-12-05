@@ -164,7 +164,7 @@ file_put_contents(
 /* ================================================================== */
 
 $defs = \FeatherCache\Options::defaults();
-check( 'options: version is 2.2.0', '2.2.0' === FEATHERCACHE_VERSION );
+check( 'options: version is 2.2.1', '2.2.1' === FEATHERCACHE_VERSION );
 check( 'options: default cache_ttl is 86400 (24h)', 86400 === (int) $defs['cache_ttl'] );
 check( 'options: default js_delay_timeout is 12000', 12000 === (int) $defs['js_delay_timeout'] );
 check( 'options: default cache_swr is 86400', 86400 === (int) $defs['cache_swr'] );
@@ -4799,6 +4799,125 @@ check(
 	&& false !== strpos( $v220JsSrc, 'data-ec-copy-ai-prompt' )
 	&& 1 === preg_match( '/\.ec-save-bar\s*\{[^}]*inset-block-end:\s*0\s*;/s', $v220CssSrc )
 	&& 0 === preg_match( '/\.ec-save-bar\s*\{[^}]*inset-block-end:\s*14px/s', $v220CssSrc )
+);
+
+// 22. v2.2.1 /boost Audit Regression Suite (Safe Mode zero-rewrite & isolated snapshot, page_cache=0 preservation,
+//     idempotent exitSafeMode, strict POST /settings validation & combos, ?noec=0 normal flow, RTL chevron & kses).
+
+// 22.1 Safe Mode guarantees TRUE zero HTML rewrites even with manual critical_css + WP 6.8+ speculationrules.
+$GLOBALS['__options']['feathercache_settings'] = array_merge(
+	\FeatherCache\Options::defaults(),
+	array( 'critical_css' => 'body{background:#fff}' )
+);
+delete_option( \FeatherCache\Options::SAFE_MODE_OPT );
+delete_option( \FeatherCache\Options::SAFE_SNAPSHOT_OPT );
+\FeatherCache\Options::enterSafeMode( 'test_zero_rewrite' );
+$_SERVER['REQUEST_URI'] = '/safe-zero-rewrite/';
+$v221RawHtml = '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Safe</title></head><body>'
+	. '<script type="speculationrules">{"prefetch":[{"source":"document","where":{"href_matches":"/*"},"eagerness":"conservative"}]}</script>'
+	. '<script src="https://example.test/app.js"></script>'
+	. '<img src="https://example.test/wp-content/uploads/2026/08/sofa2.png"></body></html>';
+$v221SafeOut = \FeatherCache\HtmlPipeline::process( $v221RawHtml );
+check(
+	'v2.2.1/safe-zero-rewrite: Safe Mode skips ALL HTML rewrites incl. manual critical_css & WP 6.8+ speculationrules',
+	$v221RawHtml === $v221SafeOut
+	&& false === strpos( $v221SafeOut, 'ec-crit' )
+	&& false === strpos( $v221SafeOut, 'text/ec-delay' )
+);
+
+// 22.2 Isolated safe-mode snapshot + preserve page_cache=0 + preserve new exclusions on exit + idempotent exit + restoreSnapshot clears safe_mode.
+\FeatherCache\Options::clearSafeModeFlag();
+$GLOBALS['__options']['feathercache_settings'] = array_merge(
+	\FeatherCache\Options::defaults(),
+	array( 'page_cache' => 0, 'js_delay_exclude' => 'orig-script' )
+);
+$v221SafeNoCache = \FeatherCache\Options::enterSafeMode( 'fe_only_emergency' );
+// While in safe mode, AI appends a new exclusion via REST; must NOT clobber SAFE_SNAPSHOT_OPT!
+$v221SafeAppend  = \FeatherCache\Rest::updateSettings(
+	$v220MkReq( array( 'append' => array( 'js_delay_exclude' => array( 'added-during-safe' ) ), 'flush' => false ) )
+);
+$v221SafeAfterEx = \FeatherCache\Options::exitSafeMode();
+// Now NOT in safe mode: switch to balanced and verify exitSafeMode() is 100% idempotent (never reverts to turbo!).
+\FeatherCache\Options::applyPreset( 'balanced', true, 'test_bal_idem' );
+$v221IdemExit = \FeatherCache\Options::exitSafeMode();
+// Restoring a cache_only snapshot while in safe mode must also clear SAFE_MODE_OPT cleanly.
+\FeatherCache\Options::saveSnapshot( 'manual_cache_only', array_merge( \FeatherCache\Options::defaults(), \FeatherCache\Options::presets()['cache_only']['settings'] ) );
+\FeatherCache\Options::enterSafeMode( 'before_restore_snap' );
+\FeatherCache\Options::saveSnapshot( 'manual_cache_only', array_merge( \FeatherCache\Options::defaults(), \FeatherCache\Options::presets()['cache_only']['settings'] ) );
+\FeatherCache\Options::restoreSnapshot();
+$v221SafeAfterRestore = \FeatherCache\Options::isSafeMode();
+check(
+	'v2.2.1/safe-mode: preserves page_cache=0, isolates emergency snapshot from REST append, keeps new exclusions on exit, exitSafeMode is idempotent when OFF, and restoreSnapshot clears safe_mode',
+	0 === (int) $v221SafeNoCache['page_cache']
+	&& is_array( $v221SafeAppend ) && ! empty( $v221SafeAppend['ok'] ) && true === $v221SafeAppend['safe_mode']
+	&& 'delay' === $v221SafeAfterEx['js_mode']
+	&& 0 === (int) $v221SafeAfterEx['page_cache']
+	&& false !== strpos( (string) $v221SafeAfterEx['js_delay_exclude'], 'orig-script' )
+	&& false !== strpos( (string) $v221SafeAfterEx['js_delay_exclude'], 'added-during-safe' )
+	&& ! \FeatherCache\Options::isSafeMode()
+	&& 'balanced' === \FeatherCache\Options::detectPreset( $v221IdemExit )
+	&& false === $v221SafeAfterRestore
+);
+
+// 22.3 Strict POST /settings validation, combos, and no-op snapshot preservation.
+\FeatherCache\Options::applyPreset( 'turbo', false );
+\FeatherCache\Options::applyPreset( 'balanced', true, 'valid_turbo_snap' );
+$v221SnapBeforeNoop = \FeatherCache\Options::getSnapshot();
+$v221WarnCount      = 0;
+set_error_handler(
+	static function () use ( &$v221WarnCount ) {
+		++$v221WarnCount;
+		return true;
+	}
+);
+$v221ApiOnly   = \FeatherCache\Rest::updateSettings( $v220MkReq( array( 'settings' => array( 'api_key' => 'hack' ) ) ) );
+$v221BadArr    = \FeatherCache\Rest::updateSettings( $v220MkReq( array( 'settings' => array( 'exclude_urls' => array( '/a/' ) ) ) ) );
+$v221BadApp    = \FeatherCache\Rest::updateSettings( $v220MkReq( array( 'append' => array( 'js_delay_exclude' => array( array( 'nested' ) ) ) ) ) );
+$v221BadEnum   = \FeatherCache\Rest::updateSettings( $v220MkReq( array( 'settings' => array( 'js_mode' => 'deferred' ) ) ) );
+$v221BadInt    = \FeatherCache\Rest::updateSettings( $v220MkReq( array( 'settings' => array( 'cache_ttl' => 'abc' ) ) ) );
+$v221Conflict  = \FeatherCache\Rest::updateSettings( $v220MkReq( array( 'safe_mode' => true, 'preset' => 'turbo' ) ) );
+$v221Noop      = \FeatherCache\Rest::updateSettings( $v220MkReq( array( 'settings' => array( 'js_mode' => 'defer' ) ) ) );
+$v221SnapAfterNoop = \FeatherCache\Options::getSnapshot();
+$v221StrFalse  = \FeatherCache\Rest::updateSettings( $v220MkReq( array( 'rollback' => 'false', 'settings' => array( 'css_minify' => 'false' ), 'flush' => false ) ) );
+// Enter safe mode then test combined {"safe_mode": false, "preset": "balanced"}!
+\FeatherCache\Options::applyPreset( 'turbo', false );
+\FeatherCache\Options::enterSafeMode( 'combo_test' );
+$v221ComboRes  = \FeatherCache\Rest::updateSettings( $v220MkReq( array( 'safe_mode' => false, 'preset' => 'balanced', 'flush' => false ) ) );
+restore_error_handler();
+check(
+	'v2.2.1/rest-strict: rejects api_key-only/arrays/invalid-enum/invalid-int/conflicts with WP_Error (0 warnings), parses string "false" accurately, supports safe_mode:false+preset combo, and no-op preserves snapshot',
+	0 === $v221WarnCount
+	&& $v221ApiOnly instanceof \WP_Error
+	&& $v221BadArr instanceof \WP_Error
+	&& $v221BadApp instanceof \WP_Error
+	&& $v221BadEnum instanceof \WP_Error
+	&& 'defer' === \FeatherCache\Options::all()['js_mode'] // NOT reverted to delay!
+	&& $v221BadInt instanceof \WP_Error
+	&& $v221Conflict instanceof \WP_Error
+	&& is_array( $v221Noop ) && empty( $v221Noop['changed_keys'] ) && false === $v221Noop['flushed']
+	&& 'turbo' === ( $v221SnapBeforeNoop['preset'] ?? '' ) && 'turbo' === ( $v221SnapAfterNoop['preset'] ?? '' )
+	&& is_array( $v221StrFalse ) && 0 === (int) $v221StrFalse['settings']['css_minify'] && 'defer' === $v221StrFalse['settings']['js_mode']
+	&& is_array( $v221ComboRes ) && false === $v221ComboRes['safe_mode'] && 'balanced' === $v221ComboRes['preset']
+);
+
+// 22.4 ?noec=0 flows through normal cache & optimization, ?%6eoec=1 bypasses, Admin CSS RTL chevron physical borders & kses allows <strong>.
+$_SERVER['REQUEST_URI'] = '/products/sofas/?noec=0';
+$v221Noec0Opt = \FeatherCache\CacheRules::isOptimizableRequest( \FeatherCache\Options::all() );
+$_SERVER['REQUEST_URI'] = '/products/sofas/?%6eoec=1';
+$v221NoecEncOpt = \FeatherCache\CacheRules::isOptimizableRequest( \FeatherCache\Options::all() );
+$v221Noec0Norm  = \FeatherCache\KeyNormalizer::normalizeQuery( 'noec=0', array( 'page' ), array() );
+$v221AdminPhp   = (string) file_get_contents( FEATHERCACHE_DIR . 'includes/Admin.php' );
+check(
+	'v2.2.1/noec-and-ui: ?noec=0/false/off stays optimizable & strips to empty query, ?%6eoec=1 bypasses, RTL chevron uses physical border-right/border-bottom, and renderSwitchRow allows <strong>',
+	! \FeatherCache\KeyNormalizer::isNoecQuery( 'noec=0' )
+	&& ! \FeatherCache\KeyNormalizer::isNoecQuery( 'noec=false' )
+	&& ! \FeatherCache\KeyNormalizer::isNoecQuery( 'noec=off' )
+	&& \FeatherCache\KeyNormalizer::isNoecQuery( '%6eoec=1' )
+	&& true === $v221Noec0Opt
+	&& false === $v221NoecEncOpt
+	&& '' === $v221Noec0Norm
+	&& 1 === preg_match( '/\.ec-advanced-chevron\s*\{[^}]*border-right:\s*2px[^}]*border-bottom:\s*2px/s', $v220CssSrc )
+	&& false !== strpos( $v221AdminPhp, "'strong' => array()" )
 );
 
 // Clean up all M1 test globals before end-of-suite serve-test.php seed.

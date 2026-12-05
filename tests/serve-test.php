@@ -521,6 +521,36 @@ check_serve(
 	&& 'BYPASS (noec)' === fc_hdr( $rNoecBare, 'x-feathercache' )
 );
 
+// --- Scenario O: v2.2.1 ?noec=0 normal HIT, ?noec=1 / ?%6eoec=1 CDN/LiteSpeed no-cache headers, serve_header=0 & subdir wp-json ---
+$rNoec0   = fc_http_req( $port, 'GET', '/noec-test/?noec=0', array( 'Accept-Encoding' => 'identity' ) );
+$rNoecEnc = fc_http_req( $port, 'GET', '/noec-test/?%6eoec=1', array( 'Accept-Encoding' => 'identity' ) );
+check_serve(
+	'serve/v2.2.1: ?noec=0 hits cache normally (HIT (d)) while ?noec=1 & ?%6eoec=1 emit CDN-Cache-Control: no-store + X-LiteSpeed-Cache-Control: no-cache',
+	200 === $rNoec0['status'] && '<html><body>CACHED_NOEC_PAGE</body></html>' === $rNoec0['body'] && 'HIT (d)' === fc_hdr( $rNoec0, 'x-feathercache' )
+	&& 'no-store' === fc_hdr( $rNoecByp, 'cdn-cache-control' )
+	&& 'no-cache' === fc_hdr( $rNoecByp, 'x-litespeed-cache-control' )
+	&& 'FC-MISS' === $rNoecEnc['body']
+	&& 'BYPASS (noec)' === fc_hdr( $rNoecEnc, 'x-feathercache' )
+	&& 'no-store' === fc_hdr( $rNoecEnc, 'cdn-cache-control' )
+);
+
+// serve_header=0 must suppress X-FeatherCache on ?noec=1 while still emitting no-store headers, and subdir /wp-json?noec=1 must NOT emit BYPASS (noec).
+$GLOBALS['__home_base'] = 'http://127.0.0.1/subblog';
+$GLOBALS['__options']['feathercache_settings'] = array_merge( $sett, array( 'serve_header' => 0 ) );
+\FeatherCache\Dropin::writeConfig();
+$rNoecNoHdr  = fc_http_req( $port, 'GET', '/subblog/noec-test/?noec=1', array( 'Accept-Encoding' => 'identity' ) );
+$GLOBALS['__options']['feathercache_settings'] = array_merge( $sett, array( 'serve_header' => 1 ) );
+\FeatherCache\Dropin::writeConfig();
+$rNoecSubApi = fc_http_req( $port, 'GET', '/subblog/wp-json/wp/v2/posts?noec=1', array( 'Accept-Encoding' => 'identity' ) );
+check_serve(
+	'serve/v2.2.1: serve_header=0 suppresses X-FeatherCache on ?noec=1 (keeps no-store), and /subblog/wp-json/?noec=1 returns silently without BYPASS (noec)',
+	'FC-MISS' === $rNoecNoHdr['body']
+	&& '' === fc_hdr( $rNoecNoHdr, 'x-feathercache' )
+	&& 'no-store' === fc_hdr( $rNoecNoHdr, 'cdn-cache-control' )
+	&& 'FC-MISS' === $rNoecSubApi['body']
+	&& '' === fc_hdr( $rNoecSubApi, 'x-feathercache' )
+);
+
 $GLOBALS['__home_base'] = 'https://example.test';
 unset( $GLOBALS['__options']['trp_settings'], $GLOBALS['__options']['icl_sitepress_settings'], $GLOBALS['__options']['trp_ald_settings'] );
 \FeatherCache\Dropin::writeConfig();

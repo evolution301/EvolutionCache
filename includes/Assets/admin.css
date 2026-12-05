@@ -1114,11 +1114,11 @@
 }
 
 .ec-advanced-chevron {
-	inline-size: 8px;
-	block-size: 8px;
+	width: 8px;
+	height: 8px;
 	flex: none;
-	border-inline-end: 2px solid var(--ec-ink-muted);
-	border-block-end: 2px solid var(--ec-ink-muted);
+	border-right: 2px solid var(--ec-ink-muted);
+	border-bottom: 2px solid var(--ec-ink-muted);
 	transform: rotate(45deg);
 	transition: transform 0.16s ease;
 	margin-inline-end: 4px;
@@ -1541,6 +1541,8 @@ details[open] > summary > .ec-advanced-chevron {
 	.ec-switch,
 	.ec-switch::before,
 	.ec-radio-card,
+	.ec-preset-card,
+	.ec-advanced-chevron,
 	.ec-progress-bar {
 		transition: none !important;
 	}

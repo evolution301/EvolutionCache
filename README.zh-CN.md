@@ -1,4 +1,4 @@
-# EvolutionCache v2.1 中文说明（完整版）
+# EvolutionCache v2.2 中文说明（完整版）
 
 > 本文档是 [README.md](README.md) 中文部分的展开。English users: see [README.md](README.md).
 
@@ -10,7 +10,7 @@ EvolutionCache 是一个**面向现代 AI 建站 WordPress 的轻量级整页缓
 2. **未命中路径（确定性安全管线）**：`HtmlPipeline` 在 `plugins_loaded` 优先级 `-999999` 启动最外层缓冲（确保位于 TranslatePress / WP Hide 之后拿到最终译文与改写后的 HTML），依次执行 `HtmlContext → Fonts → Css → Images(+Embeds) → Sections → A11y → Js → HeadInjector → minifyHtml`，一次优化并纯体分离落盘。
 3. **fail-open 安全底线**：任何优化模块抛异常自动回退原样输出，绝不白屏。
 
-## 功能模块（45 项后台独立开关与规则，共 47 键 Schema）
+## 功能模块（46 项后台独立开关与规则，共 48 键 Schema，低频项默认折叠）
 
 | 模块 | 说明 |
 |---|---|

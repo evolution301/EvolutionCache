@@ -609,14 +609,85 @@ final class Rest {
 	}
 
 	/**
+	 * Strict boolean parser for REST JSON/form inputs (rejects arrays/objects/garbage;
+	 * properly maps "false"/"0"/"off"/"no" to false rather than PHP truthy string).
+	 *
+	 * @param mixed $val
+	 */
+	private static function parseStrictBool( $val ): ?bool {
+		if ( is_bool( $val ) ) {
+			return $val;
+		}
+		if ( is_int( $val ) ) {
+			if ( 0 === $val ) {
+				return false;
+			}
+			if ( 1 === $val ) {
+				return true;
+			}
+			return null;
+		}
+		if ( is_string( $val ) ) {
+			$low = strtolower( trim( $val ) );
+			if ( in_array( $low, array( '1', 'true', 'yes', 'on' ), true ) ) {
+				return true;
+			}
+			if ( in_array( $low, array( '0', 'false', 'no', 'off' ), true ) ) {
+				return false;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Validate a rule-map payload for `append` / `remove` before mutating options.
+	 * Rejects unknown keys and nested non-scalar values (zero PHP warnings).
+	 *
+	 * @param mixed $map
+	 * @return array<string,string[]>|\WP_Error
+	 */
+	private static function validateRuleMap( $map, string $fieldName ) {
+		if ( ! is_array( $map ) ) {
+			return new \WP_Error( 'ec_invalid_rule_map', '"' . $fieldName . '" must be a JSON object mapping rule keys to string or string[].', array( 'status' => 400 ) );
+		}
+		$clean = array();
+		foreach ( $map as $k => $v ) {
+			$ks = (string) $k;
+			if ( ! in_array( $ks, Options::APPENDABLE_RULE_KEYS, true ) ) {
+				return new \WP_Error(
+					'ec_invalid_rule_key',
+					'Invalid rule key "' . $ks . '" in "' . $fieldName . '". Allowed: ' . implode( ', ', Options::APPENDABLE_RULE_KEYS ) . '.',
+					array( 'status' => 400 )
+				);
+			}
+			if ( is_string( $v ) ) {
+				$clean[ $ks ] = array( $v );
+			} elseif ( is_array( $v ) ) {
+				$items = array();
+				foreach ( $v as $item ) {
+					if ( ! is_scalar( $item ) || is_bool( $item ) ) {
+						return new \WP_Error( 'ec_invalid_rule_value', 'Every item in "' . $fieldName . '.' . $ks . '" must be a string.', array( 'status' => 400 ) );
+					}
+					$items[] = (string) $item;
+				}
+				$clean[ $ks ] = $items;
+			} else {
+				return new \WP_Error( 'ec_invalid_rule_value', 'Value for "' . $fieldName . '.' . $ks . '" must be a string or string[].', array( 'status' => 400 ) );
+			}
+		}
+		return $clean;
+	}
+
+	/**
 	 * POST /evolutioncache/v1/settings — AI-safe whitelist settings patch, preset switcher,
 	 * emergency safe-mode toggle, rule-line append/remove, and snapshot rollback.
 	 *
-	 * Never allows mutating `api_key`. Automatically snapshots pre-change settings so any
-	 * AI adjustment can be undone in one click or one API call (`{"rollback": true}`).
+	 * Never allows mutating `api_key`. Strictly validates types, booleans, integers, and enums
+	 * before applying changes. Automatically snapshots pre-change settings ONLY when a real
+	 * change occurs (no-op requests never overwrite valid rollback snapshots).
 	 *
 	 * Supported JSON body fields:
-	 *  - safe_mode  (bool)   : true -> snapshot + cache_only; false -> restore snapshot
+	 *  - safe_mode  (bool)   : true -> isolated emergency snapshot + zero-rewrite safe mode; false -> restore (idempotent)
 	 *  - rollback   (bool)   : true -> restore latest snapshot
 	 *  - preset     (string) : "turbo" | "balanced" | "cache_only"
 	 *  - settings   (object) : partial whitelist of Options::defaults() keys (never api_key)
@@ -633,6 +704,7 @@ final class Rest {
 		}
 
 		$before        = Options::all();
+		$beforeSafe    = Options::isSafeMode();
 		$validDefaults = Options::defaults();
 		unset( $validDefaults['api_key'] );
 
@@ -645,35 +717,42 @@ final class Rest {
 		$rawFlush    = $request->get_param( 'flush' );
 		$rawPurge    = $request->get_param( 'purge_urls' );
 
-		// Also allow direct top-level whitelist keys for ergonomic single-field AI patches.
-		$directPatch = array();
-		if ( method_exists( $request, 'get_json_params' ) ) {
-			$jsonBody = $request->get_json_params();
-			if ( is_array( $jsonBody ) ) {
-				foreach ( $jsonBody as $k => $v ) {
-					if ( array_key_exists( (string) $k, $validDefaults ) ) {
-						$directPatch[ (string) $k ] = $v;
-					}
-				}
+		// Parse strict boolean controls first so "false" strings are NEVER treated as true.
+		$hasRollback = false;
+		if ( null !== $rawRollback && '' !== $rawRollback ) {
+			$parsedRollback = self::parseStrictBool( $rawRollback );
+			if ( null === $parsedRollback ) {
+				return new \WP_Error( 'ec_invalid_rollback', '"rollback" must be a boolean.', array( 'status' => 400 ) );
 			}
+			$hasRollback = $parsedRollback;
 		}
 
-		$hasRollback = ! empty( $rawRollback );
-		$hasSafeMode = null !== $rawSafeMode && '' !== $rawSafeMode;
-		$hasPreset   = is_string( $rawPreset ) && '' !== trim( $rawPreset );
-		$hasSettings = ( is_array( $rawSettings ) && ! empty( $rawSettings ) ) || ! empty( $directPatch );
-		$hasAppend   = is_array( $rawAppend ) && ! empty( $rawAppend );
-		$hasRemove   = is_array( $rawRemove ) && ! empty( $rawRemove );
-
-		if ( ! $hasRollback && ! $hasSafeMode && ! $hasPreset && ! $hasSettings && ! $hasAppend && ! $hasRemove ) {
-			return new \WP_Error(
-				'ec_empty_update',
-				'Provide at least one of: safe_mode, rollback, preset, settings, append, or remove.',
-				array( 'status' => 400 )
-			);
+		$hasSafeMode = false;
+		$wantSafe    = false;
+		if ( null !== $rawSafeMode && '' !== $rawSafeMode ) {
+			$parsedSafe = self::parseStrictBool( $rawSafeMode );
+			if ( null === $parsedSafe ) {
+				return new \WP_Error( 'ec_invalid_safe_mode', '"safe_mode" must be a boolean.', array( 'status' => 400 ) );
+			}
+			$hasSafeMode = true;
+			$wantSafe    = $parsedSafe;
 		}
 
-		if ( $hasPreset ) {
+		$explicitFlush = null;
+		if ( null !== $rawFlush && '' !== $rawFlush ) {
+			$parsedFlush = self::parseStrictBool( $rawFlush );
+			if ( null === $parsedFlush ) {
+				return new \WP_Error( 'ec_invalid_flush', '"flush" must be a boolean.', array( 'status' => 400 ) );
+			}
+			$explicitFlush = $parsedFlush;
+		}
+
+		$hasPreset  = false;
+		$presetSlug = '';
+		if ( null !== $rawPreset && '' !== $rawPreset ) {
+			if ( ! is_string( $rawPreset ) ) {
+				return new \WP_Error( 'ec_invalid_preset', '"preset" must be a string (turbo, balanced, cache_only).', array( 'status' => 400 ) );
+			}
 			$presetSlug = sanitize_key( $rawPreset );
 			$allPresets = Options::presets();
 			if ( ! isset( $allPresets[ $presetSlug ] ) ) {
@@ -683,8 +762,120 @@ final class Rest {
 					array( 'status' => 400 )
 				);
 			}
-		} else {
-			$presetSlug = '';
+			$hasPreset = true;
+		}
+
+		// Reject contradictory action combinations instead of silently dropping fields.
+		if ( $hasRollback && ( $hasSafeMode || $hasPreset ) ) {
+			return new \WP_Error( 'ec_conflicting_actions', '"rollback" cannot be combined with "safe_mode" or "preset".', array( 'status' => 400 ) );
+		}
+		if ( $hasSafeMode && $wantSafe && $hasPreset && 'cache_only' !== $presetSlug ) {
+			return new \WP_Error( 'ec_conflicting_actions', '"safe_mode": true cannot be combined with preset "' . $presetSlug . '".', array( 'status' => 400 ) );
+		}
+
+		// Validate `append` and `remove` maps upfront.
+		$cleanAppend = array();
+		if ( null !== $rawAppend ) {
+			$vApp = self::validateRuleMap( $rawAppend, 'append' );
+			if ( is_wp_error( $vApp ) ) {
+				return $vApp;
+			}
+			$cleanAppend = $vApp;
+		}
+		$cleanRemove = array();
+		if ( null !== $rawRemove ) {
+			$vRem = self::validateRuleMap( $rawRemove, 'remove' );
+			if ( is_wp_error( $vRem ) ) {
+				return $vRem;
+			}
+			$cleanRemove = $vRem;
+		}
+
+		// Collect & strictly validate raw settings fields (from `settings` object and top-level whitelist keys).
+		$rawPatchMap    = array();
+		$hasUnknownOnly = false;
+		if ( method_exists( $request, 'get_json_params' ) ) {
+			$jsonBody = $request->get_json_params();
+			if ( is_array( $jsonBody ) ) {
+				$controlKeys = array( 'rollback', 'safe_mode', 'preset', 'settings', 'append', 'remove', 'flush', 'purge_urls' );
+				foreach ( $jsonBody as $k => $v ) {
+					$ks = (string) $k;
+					if ( in_array( $ks, $controlKeys, true ) ) {
+						continue;
+					}
+					if ( 'api_key' === $ks ) {
+						$hasUnknownOnly = true;
+						continue;
+					}
+					if ( array_key_exists( $ks, $validDefaults ) ) {
+						$rawPatchMap[ $ks ] = $v;
+					} else {
+						$hasUnknownOnly = true;
+					}
+				}
+			}
+		}
+
+		if ( null !== $rawSettings ) {
+			if ( ! is_array( $rawSettings ) ) {
+				return new \WP_Error( 'ec_invalid_settings', '"settings" must be a JSON object.', array( 'status' => 400 ) );
+			}
+			foreach ( $rawSettings as $k => $v ) {
+				$ks = (string) $k;
+				if ( 'api_key' === $ks ) {
+					$hasUnknownOnly = true;
+					continue; // Never mutate api_key via REST settings.
+				}
+				if ( ! array_key_exists( $ks, $validDefaults ) ) {
+					return new \WP_Error( 'ec_unknown_setting', 'Unknown setting key: "' . $ks . '".', array( 'status' => 400 ) );
+				}
+				$rawPatchMap[ $ks ] = $v;
+			}
+		}
+
+		// Strictly validate every value in $rawPatchMap (no PHP Array-to-string warnings, no silent enum fallback).
+		$validatedPatch = array();
+		foreach ( $rawPatchMap as $k => $v ) {
+			if ( in_array( $k, Options::BOOL_KEYS, true ) ) {
+				$b = self::parseStrictBool( $v );
+				if ( null === $b ) {
+					return new \WP_Error( 'ec_invalid_bool', 'Setting "' . $k . '" must be a boolean (true/false/1/0).', array( 'status' => 400 ) );
+				}
+				$validatedPatch[ $k ] = $b ? 1 : 0;
+			} elseif ( isset( Options::INT_RANGES[ $k ] ) ) {
+				if ( is_bool( $v ) || ! is_scalar( $v ) || ! is_numeric( trim( (string) $v ) ) ) {
+					return new \WP_Error( 'ec_invalid_int', 'Setting "' . $k . '" must be an integer.', array( 'status' => 400 ) );
+				}
+				$validatedPatch[ $k ] = (int) $v;
+			} elseif ( isset( Options::ENUM_KEYS[ $k ] ) ) {
+				if ( ! is_string( $v ) || ! in_array( $v, Options::ENUM_KEYS[ $k ], true ) ) {
+					return new \WP_Error(
+						'ec_invalid_enum',
+						'Invalid value for "' . $k . '". Allowed: ' . implode( ', ', Options::ENUM_KEYS[ $k ] ) . '.',
+						array( 'status' => 400 )
+					);
+				}
+				$validatedPatch[ $k ] = $v;
+			} else {
+				if ( ! is_scalar( $v ) || is_bool( $v ) ) {
+					return new \WP_Error( 'ec_invalid_string', 'Setting "' . $k . '" must be a string.', array( 'status' => 400 ) );
+				}
+				$validatedPatch[ $k ] = (string) $v;
+			}
+		}
+
+		$hasSettings = ! empty( $validatedPatch );
+		$hasAppend   = ! empty( $cleanAppend );
+		$hasRemove   = ! empty( $cleanRemove );
+
+		if ( ! $hasRollback && ! $hasSafeMode && ! $hasPreset && ! $hasSettings && ! $hasAppend && ! $hasRemove ) {
+			return new \WP_Error(
+				$hasUnknownOnly ? 'ec_no_valid_fields' : 'ec_empty_update',
+				$hasUnknownOnly
+					? 'No valid writable settings provided (api_key is immutable via /settings).'
+					: 'Provide at least one of: safe_mode, rollback, preset, settings, append, or remove.',
+				array( 'status' => 400 )
+			);
 		}
 
 		$prevSuppress = class_exists( Admin::class ) ? Admin::$suppressAutoFlush : false;
@@ -700,56 +891,65 @@ final class Rest {
 					return new \WP_Error( 'ec_no_snapshot', 'No saved settings snapshot available to restore.', array( 'status' => 400 ) );
 				}
 				$snapSaved = true;
-			} elseif ( $hasSafeMode ) {
-				$wantSafe = filter_var( $rawSafeMode, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE );
-				if ( null === $wantSafe ) {
-					$wantSafe = ! empty( $rawSafeMode );
+			} else {
+				if ( $hasSafeMode ) {
+					if ( $wantSafe ) {
+						Options::enterSafeMode( 'rest_api' );
+						$snapSaved = true;
+					} elseif ( $beforeSafe ) {
+						Options::exitSafeMode();
+						$snapSaved = true;
+					}
+					// If wantSafe === false and site was NOT in safe mode, treat as clean idempotent no-op!
 				}
-				if ( $wantSafe ) {
-					Options::enterSafeMode( 'rest_api' );
-				} else {
-					Options::exitSafeMode();
+				if ( $hasPreset && ! ( $hasSafeMode && $wantSafe ) ) {
+					$presetTarget = Options::presets()[ $presetSlug ]['settings'];
+					$curNow       = Options::all();
+					$presetDiff   = false;
+					foreach ( $presetTarget as $pk => $pv ) {
+						if ( ( $curNow[ $pk ] ?? null ) !== $pv ) {
+							$presetDiff = true;
+							break;
+						}
+					}
+					if ( $presetDiff || ( 'cache_only' !== $presetSlug && Options::isSafeMode() ) ) {
+						Options::applyPreset( $presetSlug, ! $snapSaved, 'rest_preset_' . $presetSlug );
+						$snapSaved = true;
+					}
 				}
-				$snapSaved = true;
-			} elseif ( $hasPreset ) {
-				Options::applyPreset( $presetSlug, true, 'rest_preset_' . $presetSlug );
-				$snapSaved = true;
 			}
 
 			if ( $hasSettings || $hasAppend || $hasRemove ) {
-				$patch = array();
-				if ( ! empty( $directPatch ) ) {
-					$patch = array_merge( $patch, $directPatch );
-				}
-				if ( is_array( $rawSettings ) ) {
-					foreach ( $rawSettings as $k => $v ) {
-						$ks = (string) $k;
-						if ( array_key_exists( $ks, $validDefaults ) ) {
-							$patch[ $ks ] = $v;
-						}
-					}
-				}
-				$working = Options::all();
-				if ( ! empty( $patch ) ) {
-					$working = array_merge( $working, $patch );
-				}
+				$patch   = $validatedPatch;
+				$working = array_merge( Options::all(), $patch );
 				if ( $hasAppend ) {
-					$appended = Options::buildAppendedRules( $rawAppend, $working );
+					$appended = Options::buildAppendedRules( $cleanAppend, $working );
 					$patch    = array_merge( $patch, $appended );
 					$working  = array_merge( $working, $appended );
 				}
 				if ( $hasRemove ) {
-					$removed = Options::buildRemovedRules( $rawRemove, $working );
+					$removed = Options::buildRemovedRules( $cleanRemove, $working );
 					$patch   = array_merge( $patch, $removed );
 				}
 
 				if ( ! empty( $patch ) ) {
-					if ( ! $snapSaved ) {
-						Options::saveSnapshot( 'rest_patch', $before );
+					$curNow    = Options::all();
+					$candidate = Options::sanitize( array_merge( $curNow, $patch ) );
+					$hasDiff   = false;
+					foreach ( array_keys( $validDefaults ) as $dk ) {
+						if ( ( $curNow[ $dk ] ?? null ) !== ( $candidate[ $dk ] ?? null ) ) {
+							$hasDiff = true;
+							break;
+						}
 					}
-					$updated = Options::patch( $patch );
-					if ( Options::isSafeMode() && 'cache_only' !== Options::detectPreset( $updated ) ) {
-						Options::clearSafeModeFlag();
+					if ( $hasDiff ) {
+						if ( ! $snapSaved && ! Options::isSafeMode() ) {
+							Options::saveSnapshot( 'rest_patch', $before );
+						}
+						$updated = Options::patch( $patch );
+						if ( Options::isSafeMode() && Options::hasFrontendOptimizationsEnabled( $updated ) ) {
+							Options::clearSafeModeFlag();
+						}
 					}
 				}
 			}
@@ -760,8 +960,9 @@ final class Rest {
 		}
 
 		$after       = Options::all();
+		$afterSafe   = Options::isSafeMode();
 		$changedKeys = array();
-		$needsFlush  = false;
+		$needsFlush  = ( $beforeSafe !== $afterSafe );
 		$nonFlush    = class_exists( Admin::class ) ? Admin::NON_FLUSH_KEYS : array( 'api_key', 'warmer_enabled', 'warmer_limit', 'purge_mode', 'purge_on_save', 'github_updates' );
 		foreach ( array_keys( $validDefaults ) as $k ) {
 			if ( ( $before[ $k ] ?? null ) !== ( $after[ $k ] ?? null ) ) {
@@ -772,15 +973,14 @@ final class Rest {
 			}
 		}
 
-		Dropin::writeConfig();
-		Dropin::ensureRuntime( true );
-		Warmer::syncSchedule();
+		if ( ! empty( $changedKeys ) || $beforeSafe !== $afterSafe ) {
+			Dropin::writeConfig();
+			Dropin::ensureRuntime( true );
+			Warmer::syncSchedule();
+		}
 
-		$explicitFlush = ( null !== $rawFlush && '' !== $rawFlush )
-			? (bool) filter_var( $rawFlush, FILTER_VALIDATE_BOOLEAN )
-			: null;
-		$didFlush      = false;
-		$purgedUrls    = array();
+		$didFlush   = false;
+		$purgedUrls = array();
 
 		if ( true === $explicitFlush || ( null === $explicitFlush && $needsFlush ) ) {
 			CacheStore::flush( false );
@@ -811,7 +1011,7 @@ final class Rest {
 				'ok'                => true,
 				'action'            => 'settings_update',
 				'preset'            => Options::detectPreset(),
-				'safe_mode'         => Options::isSafeMode(),
+				'safe_mode'         => $afterSafe,
 				'has_snapshot'      => null !== $snap,
 				'snapshot_saved_at' => null !== $snap ? (int) $snap['saved_at'] : 0,
 				'changed_keys'      => $changedKeys,

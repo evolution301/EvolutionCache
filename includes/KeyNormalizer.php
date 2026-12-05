@@ -100,34 +100,42 @@ final class KeyNormalizer {
 		'et_fb'                       => true,
 		'bricks'                      => true,
 		'vc_editable'                 => true,
-		'noec'                        => true,
 	);
 
 	/**
 	 * Check whether a query string explicitly requests raw uncached/unoptimized
 	 * diagnostic passthrough via `?noec=1` (or bare `?noec`).
+	 * Explicit falsy values (`?noec=0`, `?noec=false`, `?noec=off`, `?noec=no`)
+	 * do NOT bypass — they flow through normal cache & optimization.
 	 */
 	public static function isNoecQuery( string $query ): bool {
 		if ( '' === $query ) {
 			return false;
 		}
-		if ( 1 === preg_match( '/(^|&)noec(?:=|&|$)/i', $query ) ) {
-			return true;
-		}
+		$found  = false;
+		$active = false;
 		foreach ( explode( '&', $query ) as $pair ) {
 			if ( '' === $pair ) {
 				continue;
 			}
 			$eqPos = strpos( $pair, '=' );
 			$rawK  = ( false === $eqPos ) ? $pair : substr( $pair, 0, $eqPos );
+			$rawV  = ( false === $eqPos ) ? null : substr( $pair, $eqPos + 1 );
 			$kDec  = strtolower( rawurldecode( $rawK ) );
 			$brPos = strpos( $kDec, '[' );
 			$kBase = ( false === $brPos ) ? $kDec : substr( $kDec, 0, $brPos );
-			if ( 'noec' === $kBase ) {
-				return true;
+			if ( 'noec' !== $kBase ) {
+				continue;
+			}
+			$found = true;
+			if ( null === $rawV ) {
+				$active = true;
+			} else {
+				$vDec   = strtolower( trim( rawurldecode( $rawV ) ) );
+				$active = ! in_array( $vDec, array( '0', 'false', 'off', 'no' ), true );
 			}
 		}
-		return false;
+		return $found && $active;
 	}
 
 	/**
@@ -265,6 +273,9 @@ final class KeyNormalizer {
 			return true;
 		}
 		if ( '' !== $query ) {
+			if ( self::isNoecQuery( $query ) ) {
+				return true;
+			}
 			if ( 1 === preg_match( '/(^|&)(?:feed|sitemap|preview|preview_id|preview_nonce|download_file|trp-edit-translation|customize_changeset_uuid|customize_theme|customize_messenger_channel|wp_scrape_key|rest_route|wc-ajax|elementor-preview|elementor_library|elementor_ajax|fl_builder|et_fb|bricks|vc_editable)(?:=|&|$)/i', $query ) ) {
 				return true;
 			}
@@ -473,8 +484,12 @@ final class KeyNormalizer {
 		if ( empty( $params ) ) {
 			return '';
 		}
-		foreach ( array_keys( $params ) as $k ) {
+		foreach ( $params as $k => $v ) {
 			$ks = (string) $k;
+			// Strip explicitly falsy `?noec=0|false|off|no` so normal cache hits cleanly.
+			if ( 'noec' === strtolower( $ks ) && ! is_array( $v ) && in_array( strtolower( trim( (string) $v ) ), array( '0', 'false', 'off', 'no' ), true ) ) {
+				continue;
+			}
 			if ( self::isIgnoredParam( $ks, $ignoredRules ) ) {
 				continue;
 			}

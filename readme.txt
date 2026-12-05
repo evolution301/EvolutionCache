@@ -4,7 +4,7 @@ Tags: performance, cache, pagespeed, brotli, lcp, core-web-vitals
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.2.0
+Stable tag: 2.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -14,7 +14,7 @@ License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
 EvolutionCache v2.1 面向全生态 WordPress 网站（Elementor / Hello Elementor、Gutenberg / FSE、GeneratePress、Astra、Kadence、WooCommerce、TranslatePress / WPML / Polylang 多语种含 RTL 与子目录安装，以及现代 AI 建站落地页）。只在缓存未命中时做一次 HTML5 安全优化，命中时通过单文件自包含 `advanced-cache.php` 在 WordPress 启动前零双倍 IO 直出 Brotli/Gzip 静态页。
 
-核心特性（45 项精细配置与独立开关，默认开箱即双 100 最优）：
+核心特性（46 项精细配置与独立开关，共 48 键 Schema，默认开箱即双 100 最优）：
 
 * 极速整页缓存与 SWR：纯体分离存储（`.meta.json`/`.html`/`.gz`/`.br`）、ETag 304、合并 `Vary`、`Link:` 103 Early Hints、SWR 过期先返旧页（严格 `no-store`）+ 同源 HMAC 后台静默重建
 * Hostinger / LiteSpeed & Cloudflare 协同：自动发 `X-LiteSpeed-Tag`/`X-LiteSpeed-Purge`（零外联）、`s-maxage` + `Age` + `stale-while-revalidate`、语言 Cookie 防 CDN 跨语种投毒
@@ -33,11 +33,17 @@ EvolutionCache v2.1 面向全生态 WordPress 网站（Elementor / Hello Element
 
 == Changelog ==
 
+= 2.2.1 =
+* 强化紧急安全模式零改写与快照隔离：`HtmlPipeline` 在安全模式下彻底跳过全部前端优化（含手工 `critical_css` 与 WordPress 6.8+ 默认 `speculationrules` 改写）；急救快照独立存入 `feathercache_safe_mode_snapshot`（不被 REST 调优/切档/无变更请求覆写）；进入安全模式保持原 `page_cache` 开关状态不强开缓存；退出安全模式幂等防误覆盖，并自动保留排障期间新增的排除白名单规则；`restoreSnapshot()` 恢复任意快照后正确退出安全模式
+* 加固 `POST /wp-json/evolutioncache/v1/settings` 严格校验与控制流：精准解析 `"false"`/`"0"` 布尔字符串（含 `rollback`），拦截非标量数组、非法枚举（不再静默回落 `delay`）、非整型与无有效可写字段请求（返回 `400`），支持 `{"safe_mode": false, "preset": "balanced"}` 组合执行、拒绝冲突组合，且无实际变更（no-op）时不覆写已有快照、不误清缓存
+* 完善 `?noec=1` 诊断旁路一致性：`?noec=0` / `false` / `off` 正常走缓存优化（不旁路）；`?noec=1` / `?noec` / `?%6eoec=1` 统一补齐 `CDN-Cache-Control: no-store` 与 `X-LiteSpeed-Cache-Control: no-cache`、严格遵守 `serve_header=0` 与子目录后台排除顺序，且仅作用于前端 `GET/HEAD`；顶部工具栏原样对比链接完整保留当前页原有查询参数
+* 修复后台与 CLI 细节：`renderSwitchRow` 等字段帮助文本 `wp_kses` 放行 `<strong>` 强调标签；WP-CLI `safe-mode` / `rollback` 补全 `Dropin::ensureRuntime(true)`、`Warmer::syncSchedule()` 与 `status` 档位输出；修复 RTL 下 `.ec-advanced-chevron` 折叠箭头方向与 `prefers-reduced-motion`；补充 `< 2.2.1` 升级自动刷新 Drop-in 分支
+
 = 2.2.0 =
 * 新增 3 档一键性能预设（`极速双 100` / `稳健兼容模式` / `纯净缓存安全模式`）与「一键紧急安全模式（顶部 WP 工具栏 + 后台全局入口）」：切换前自动保存配置快照（保留原有排除名单与 API 密钥），出问题 3 秒止血并支持一键撤销还原
 * 新增 `?noec=1` 全链路诊断直出参数：`advanced-cache.php` 与 `HtmlPipeline` 彻底跳过缓存与全部 JS/CSS/图片前端改写，自动附加 `Cache-Control: no-store` 防 CDN 误缓存与 `X-FeatherCache: BYPASS (noec)` 响应头，3 秒分清问题归属
 * 升级 AI 接管为真正读写闭环：开放 `POST /wp-json/evolutioncache/v1/settings`（支持 `append`/`remove` 安全增量白名单、`preset` 切档、`safe_mode` 开关、`rollback` 回滚与白名单局部 `settings` 更新，严禁改密钥、自动存快照并刷新缓存）；后台新增「一键复制 AI 排障指令（含当前密钥/脱敏版）」与 WP-CLI `preset` / `safe-mode` / `rollback` 子命令
-* 全面重构后台信息架构（渐进式披露）：总览页 C 位提供 3 档预设与「出问题怎么 3 步排查」速查卡；「缓存与排除」和「加速开关与白名单」按小白高频排查顺位重排（JS → CSS → 图片），将 24 项低频专家参数优雅折叠入抽屉，降低认知负担同时完整保留全部 46 项配置提交
+* 全面重构后台信息架构（渐进式披露）：总览页 C 位提供 3 档预设与「出问题怎么 3 步排查」速查卡；「缓存与排除」和「加速开关与白名单」按小白高频排查顺位重排（JS → CSS → 图片），将 30 项低频专家参数优雅折叠入抽屉，降低认知负担同时完整保留全部 46 项配置提交
 * 修复后台底部保存设置栏（`.ec-save-bar`）悬浮留缝露底 UI 缺陷：改为 `inset-block-end: 0` 无缝贴底吸底栏
 
 = 2.1.9 =

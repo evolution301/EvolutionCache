@@ -89,16 +89,9 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 	if ( 1 === preg_match( '#/(feed|rdf|rss|rss2|atom)/?$#i', $normPath ) ) {
 		return;
 	}
+	$isNoecActive = false;
 	if ( '' !== $query ) {
-		// Explicit diagnostic bypass (`?noec=1` or `?noec`): skip cache & all frontend rewrites with no-store.
-		if ( 1 === preg_match( '/(^|&)noec(?:=|&|$)/i', $query ) ) {
-			if ( ! headers_sent() ) {
-				header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0' );
-				header( 'X-FeatherCache: BYPASS (noec)' );
-			}
-			return;
-		}
-		if ( 1 === preg_match( '/(^|&)(?:feed|sitemap|preview|preview_id|preview_nonce|download_file|trp-edit-translation|customize_changeset_uuid|customize_theme|customize_messenger_channel|wp_scrape_key|rest_route|wc-ajax|elementor-preview|elementor_library|elementor_ajax|fl_builder|et_fb|bricks|vc_editable|noec)(?:=|&|$)/i', $query ) ) {
+		if ( 1 === preg_match( '/(^|&)(?:feed|sitemap|preview|preview_id|preview_nonce|download_file|trp-edit-translation|customize_changeset_uuid|customize_theme|customize_messenger_channel|wp_scrape_key|rest_route|wc-ajax|elementor-preview|elementor_library|elementor_ajax|fl_builder|et_fb|bricks|vc_editable)(?:=|&|$)/i', $query ) ) {
 			return;
 		}
 		if ( 1 === preg_match( '/(^|&)(?:post_type=elementor_library|action=elementor(?:_ajax)?)(?:&|$)/i', $query ) ) {
@@ -125,28 +118,38 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 			'et_fb'                       => true,
 			'bricks'                      => true,
 			'vc_editable'                 => true,
-			'noec'                        => true,
 		);
+		$noecSeen = false;
 		foreach ( explode( '&', $query ) as $pair ) {
 			if ( '' === $pair ) {
 				continue;
 			}
 			$eqPos = strpos( $pair, '=' );
 			$rawK  = ( false === $eqPos ) ? $pair : substr( $pair, 0, $eqPos );
-			$rawV  = ( false === $eqPos ) ? '' : substr( $pair, $eqPos + 1 );
+			$rawV  = ( false === $eqPos ) ? null : substr( $pair, $eqPos + 1 );
 			$kDec  = strtolower( rawurldecode( $rawK ) );
 			$brPos = strpos( $kDec, '[' );
 			$kBase = ( false === $brPos ) ? $kDec : substr( $kDec, 0, $brPos );
+			if ( 'noec' === $kBase ) {
+				$noecSeen     = true;
+				$isNoecActive = ( null === $rawV )
+					? true
+					: ! in_array( strtolower( trim( rawurldecode( $rawV ) ) ), array( '0', 'false', 'off', 'no' ), true );
+				continue;
+			}
 			if ( isset( $excludedQueryKeys[ $kBase ] ) ) {
 				return;
 			}
 			if ( 'post_type' === $kBase || 'action' === $kBase ) {
-				$vDec = strtolower( rawurldecode( $rawV ) );
+				$vDec = strtolower( rawurldecode( (string) $rawV ) );
 				if ( ( 'post_type' === $kBase && 'elementor_library' === $vDec )
 					|| ( 'action' === $kBase && ( 'elementor' === $vDec || 'elementor_ajax' === $vDec ) ) ) {
 					return;
 				}
 			}
+		}
+		if ( ! $noecSeen ) {
+			$isNoecActive = false;
 		}
 		$qp = array();
 		@parse_str( $query, $qp );
@@ -217,6 +220,21 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 		return;
 	}
 
+	// Emit diagnostic bypass headers ONLY for frontend requests after subdirectory admin checks
+	// and config load so `serve_header=0` is respected and CDN/LiteSpeed layers never cache `?noec=1`.
+	if ( $isNoecActive ) {
+		if ( ! headers_sent() ) {
+			header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0', true );
+			header( 'CDN-Cache-Control: no-store', true );
+			header( 'Pragma: no-cache', true );
+			header( 'X-LiteSpeed-Cache-Control: no-cache', true );
+			if ( ! empty( $cfg['hdr'] ) ) {
+				header( 'X-FeatherCache: BYPASS (noec)', true );
+			}
+		}
+		return;
+	}
+
 	/* -----------------------------------------------------------------
 	 * 4. Request cookies, query normalization & custom path exclusions
 	 * --------------------------------------------------------------- */
@@ -280,9 +298,13 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 	if ( '' !== $query ) {
 		$params = array();
 		parse_str( $query, $params );
-		foreach ( array_keys( $params ) as $k ) {
-			$ks      = (string) $k;
-			$lower   = strtolower( $ks );
+		foreach ( $params as $k => $v ) {
+			$ks    = (string) $k;
+			$lower = strtolower( $ks );
+			// Strip explicitly falsy `?noec=0|false|off|no` so normal cache hits cleanly.
+			if ( 'noec' === $lower && ! is_array( $v ) && in_array( strtolower( trim( (string) $v ) ), array( '0', 'false', 'off', 'no' ), true ) ) {
+				continue;
+			}
 			$ignored = false;
 			foreach ( $ign as $rule ) {
 				if ( ! is_string( $rule ) || '' === $rule ) {

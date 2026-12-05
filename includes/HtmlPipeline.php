@@ -56,46 +56,66 @@ final class HtmlPipeline {
 			@ignore_user_abort( true );
 		}
 
-		$sett = Options::all();
+		$sett     = Options::all();
+		$safeMode = Options::isSafeMode();
 
-		if ( ! self::anyModuleActive( $sett ) ) {
+		if ( ! self::anyModuleActive( $sett, $safeMode ) ) {
 			return; // Every module disabled — do not buffer at all.
 		}
 
-		// Emit explicit diagnostic bypass headers for `?noec=1` even when drop-in is inactive,
-		// and lock `Cache-Control: no-store` late in WP's header lifecycle so themes/CDNs never cache it.
-		$reqParsed = KeyNormalizer::parseRequestUri( isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '' );
+		// Emit explicit diagnostic bypass headers for frontend GET/HEAD `?noec=1` requests
+		// (never on wp-admin, REST, AJAX, CLI, Cron, or mutating HTTP methods) and lock
+		// `Cache-Control: no-store` + CDN/LiteSpeed no-cache headers late in WP's lifecycle.
+		$reqMethod = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( (string) $_SERVER['REQUEST_METHOD'] ) : 'GET';
+		$isFront   = ( 'GET' === $reqMethod || 'HEAD' === $reqMethod )
+			&& ! ( defined( 'WP_CLI' ) && WP_CLI )
+			&& ! ( defined( 'DOING_CRON' ) && DOING_CRON )
+			&& ! ( defined( 'DOING_AJAX' ) && DOING_AJAX )
+			&& ! ( defined( 'REST_REQUEST' ) && REST_REQUEST )
+			&& ! ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST )
+			&& ! ( defined( 'WP_IMPORTING' ) && WP_IMPORTING )
+			&& ! ( function_exists( 'is_admin' ) && is_admin() );
+		$reqParsed = $isFront ? KeyNormalizer::parseRequestUri( isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '' ) : null;
 		if ( null !== $reqParsed && KeyNormalizer::isNoecQuery( $reqParsed['query'] ) ) {
-			$emitNoecHeaders = static function () use ( $sett ): void {
-				if ( ! headers_sent() ) {
-					header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0', true );
-					header( 'Pragma: no-cache', true );
-					if ( ! empty( $sett['serve_header'] ) ) {
-						header( 'X-FeatherCache: BYPASS (noec)', true );
-					}
-				}
-			};
-			$emitNoecHeaders();
-			if ( function_exists( 'add_filter' ) ) {
-				add_filter(
-					'wp_headers',
-					static function ( $headers ) use ( $sett ) {
-						if ( ! is_array( $headers ) ) {
-							$headers = array();
-						}
-						$headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0';
-						$headers['Pragma']        = 'no-cache';
+			$homeBase = class_exists( Dropin::class )
+				? Dropin::homeBase()
+				: KeyNormalizer::normalizeHomeBase( (string) wp_parse_url( home_url(), PHP_URL_PATH ) );
+			if ( ! KeyNormalizer::isHardExcludedPath( $reqParsed['path'], '', $homeBase ) ) {
+				$emitNoecHeaders = static function () use ( $sett ): void {
+					if ( ! headers_sent() ) {
+						header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0', true );
+						header( 'CDN-Cache-Control: no-store', true );
+						header( 'Pragma: no-cache', true );
+						header( 'X-LiteSpeed-Cache-Control: no-cache', true );
 						if ( ! empty( $sett['serve_header'] ) ) {
-							$headers['X-FeatherCache'] = 'BYPASS (noec)';
+							header( 'X-FeatherCache: BYPASS (noec)', true );
 						}
-						return $headers;
-					},
-					999999
-				);
-			}
-			if ( function_exists( 'add_action' ) ) {
-				add_action( 'send_headers', $emitNoecHeaders, 999999 );
-				add_action( 'template_redirect', $emitNoecHeaders, 999999 );
+					}
+				};
+				$emitNoecHeaders();
+				if ( function_exists( 'add_filter' ) ) {
+					add_filter(
+						'wp_headers',
+						static function ( $headers ) use ( $sett ) {
+							if ( ! is_array( $headers ) ) {
+								$headers = array();
+							}
+							$headers['Cache-Control']             = 'no-store, no-cache, must-revalidate, max-age=0';
+							$headers['CDN-Cache-Control']         = 'no-store';
+							$headers['Pragma']                    = 'no-cache';
+							$headers['X-LiteSpeed-Cache-Control'] = 'no-cache';
+							if ( ! empty( $sett['serve_header'] ) ) {
+								$headers['X-FeatherCache'] = 'BYPASS (noec)';
+							}
+							return $headers;
+						},
+						999999
+					);
+				}
+				if ( function_exists( 'add_action' ) ) {
+					add_action( 'send_headers', $emitNoecHeaders, 999999 );
+					add_action( 'template_redirect', $emitNoecHeaders, 999999 );
+				}
 			}
 			return;
 		}
@@ -110,7 +130,8 @@ final class HtmlPipeline {
 		}
 
 		// Recognize real WP script handles (and paired inline blocks) before WP Hide / obfuscators rewrite id/src in OB.
-		if ( 'delay' === (string) ( $sett['js_mode'] ?? 'delay' )
+		if ( ! $safeMode
+			&& 'delay' === (string) ( $sett['js_mode'] ?? 'delay' )
 			&& function_exists( 'add_filter' )
 			&& class_exists( Opt\Js::class )
 		) {
@@ -183,104 +204,111 @@ final class HtmlPipeline {
 				$reqUrl        = self::buildRequestUrl( $reqUri );
 			}
 
-			// Single-pass structural analysis & HeadInjector shared across all optimizers.
-			$ctx  = HtmlContext::analyze( $html, $reqUrl, $reqPath, $mobile );
-			$head = new HeadInjector( $ctx );
+			// Emergency Safe Mode guarantees TRUE zero HTML/CSS/JS/Image/Section rewrites
+			// (even when manual critical_css or WP 6.8+ speculationrules are present),
+			// storing only the untouched page HTML when page_cache is enabled.
+			if ( Options::isSafeMode() ) {
+				$out          = self::stripMarkersFailOpen( $html );
+				$preloadLinks = array();
+			} else {
+				// Single-pass structural analysis & HeadInjector shared across all optimizers.
+				$ctx  = HtmlContext::analyze( $html, $reqUrl, $reqPath, $mobile );
+				$head = new HeadInjector( $ctx );
 
-			$fontsActive = self::isFontsActive( $sett );
-			$cssActive   = self::isCssActive( $sett );
-			$imgActive   = self::isImagesActive( $sett );
-			$embedActive = ! isset( $sett['embed_facade'] ) || ! empty( $sett['embed_facade'] );
-			$secActive   = ( ! isset( $sett['section_cv_auto'] ) || ! empty( $sett['section_cv_auto'] ) )
-				|| ! empty( $sett['speculation_rules'] )
-				|| ( null !== $ctx && $ctx->hasSpeculationRules );
-			$a11yActive  = ! isset( $sett['a11y_fix'] ) || ! empty( $sett['a11y_fix'] );
-			$jsActive    = 'off' !== (string) ( $sett['js_mode'] ?? 'delay' );
-			$minifyHtml  = ! empty( $sett['minify_html'] );
+				$fontsActive = self::isFontsActive( $sett );
+				$cssActive   = self::isCssActive( $sett );
+				$imgActive   = self::isImagesActive( $sett );
+				$embedActive = ! isset( $sett['embed_facade'] ) || ! empty( $sett['embed_facade'] );
+				$secActive   = ( ! isset( $sett['section_cv_auto'] ) || ! empty( $sett['section_cv_auto'] ) )
+					|| ! empty( $sett['speculation_rules'] )
+					|| ( null !== $ctx && $ctx->hasSpeculationRules );
+				$a11yActive  = ! isset( $sett['a11y_fix'] ) || ! empty( $sett['a11y_fix'] );
+				$jsActive    = 'off' !== (string) ( $sett['js_mode'] ?? 'delay' );
+				$minifyHtml  = ! empty( $sett['minify_html'] );
 
-			// Strict deterministic v2.0 execution order (each step independently fail-open):
-			// HtmlContext -> Fonts -> Css -> Images -> Embeds -> Sections -> A11y -> Js -> HeadInjector::commit -> minifyHtml
-			$out = self::apply(
-				function ( string $h ) use ( $sett, $ctx, $head ) {
-					return Opt\Fonts::process( $h, $sett, $ctx, $head );
-				},
-				$html,
-				$fontsActive,
-				'fonts'
-			);
-			$out = self::apply(
-				function ( string $h ) use ( $sett, $ctx, $head ) {
-					return Opt\Css::process( $h, $sett, $ctx, $head );
-				},
-				$out,
-				$cssActive,
-				'css'
-			);
-			$out = self::apply(
-				function ( string $h ) use ( $sett, $ctx, $head ) {
-					return Opt\Images::process( $h, $sett, $ctx, $head );
-				},
-				$out,
-				$imgActive,
-				'images'
-			);
-			$out = self::apply(
-				function ( string $h ) use ( $sett, $ctx ) {
-					return Opt\Embeds::process( $h, $sett, $ctx );
-				},
-				$out,
-				$embedActive,
-				'embeds'
-			);
-			$out = self::apply(
-				function ( string $h ) use ( $sett, $ctx ) {
-					return Opt\Sections::process( $h, $sett, $ctx );
-				},
-				$out,
-				$secActive,
-				'sections'
-			);
-			$out = self::apply(
-				function ( string $h ) use ( $sett ) {
-					return Opt\A11y::process( $h, $sett );
-				},
-				$out,
-				$a11yActive,
-				'a11y'
-			);
-			$out = self::apply(
-				function ( string $h ) use ( $sett ) {
-					return Opt\Js::process( $h, $sett );
-				},
-				$out,
-				$jsActive,
-				'js'
-			);
-			if ( false !== stripos( $out, 'data-ec-h' ) ) {
-				$out = self::stripMarkersFailOpen( $out );
+				// Strict deterministic v2.0 execution order (each step independently fail-open):
+				// HtmlContext -> Fonts -> Css -> Images -> Embeds -> Sections -> A11y -> Js -> HeadInjector::commit -> minifyHtml
+				$out = self::apply(
+					function ( string $h ) use ( $sett, $ctx, $head ) {
+						return Opt\Fonts::process( $h, $sett, $ctx, $head );
+					},
+					$html,
+					$fontsActive,
+					'fonts'
+				);
+				$out = self::apply(
+					function ( string $h ) use ( $sett, $ctx, $head ) {
+						return Opt\Css::process( $h, $sett, $ctx, $head );
+					},
+					$out,
+					$cssActive,
+					'css'
+				);
+				$out = self::apply(
+					function ( string $h ) use ( $sett, $ctx, $head ) {
+						return Opt\Images::process( $h, $sett, $ctx, $head );
+					},
+					$out,
+					$imgActive,
+					'images'
+				);
+				$out = self::apply(
+					function ( string $h ) use ( $sett, $ctx ) {
+						return Opt\Embeds::process( $h, $sett, $ctx );
+					},
+					$out,
+					$embedActive,
+					'embeds'
+				);
+				$out = self::apply(
+					function ( string $h ) use ( $sett, $ctx ) {
+						return Opt\Sections::process( $h, $sett, $ctx );
+					},
+					$out,
+					$secActive,
+					'sections'
+				);
+				$out = self::apply(
+					function ( string $h ) use ( $sett ) {
+						return Opt\A11y::process( $h, $sett );
+					},
+					$out,
+					$a11yActive,
+					'a11y'
+				);
+				$out = self::apply(
+					function ( string $h ) use ( $sett ) {
+						return Opt\Js::process( $h, $sett );
+					},
+					$out,
+					$jsActive,
+					'js'
+				);
+				if ( false !== stripos( $out, 'data-ec-h' ) ) {
+					$out = self::stripMarkersFailOpen( $out );
+				}
+				$out = self::apply(
+					function ( string $h ) use ( $head ) {
+						return $head->commit( $h );
+					},
+					$out,
+					true,
+					'head'
+				);
+				$out = self::apply(
+					function ( string $h ) use ( $sett ) {
+						return self::minifyHtml( $h, $sett );
+					},
+					$out,
+					$minifyHtml,
+					'minifyHtml'
+				);
+				$preloadLinks = $head->httpLinkHeaders();
 			}
-			$out = self::apply(
-				function ( string $h ) use ( $head ) {
-					return $head->commit( $h );
-				},
-				$out,
-				true,
-				'head'
-			);
-			$out = self::apply(
-				function ( string $h ) use ( $sett ) {
-					return self::minifyHtml( $h, $sett );
-				},
-				$out,
-				$minifyHtml,
-				'minifyHtml'
-			);
 
 			// Emit MISS/REVALIDATED headers & store cached page ONLY when cacheable and headers are clean.
 			$isSwrRebuild = defined( 'FEATHERCACHE_REVALIDATE_BYPASS' ) && FEATHERCACHE_REVALIDATE_BYPASS;
 			if ( $cacheable && ! headers_sent() ) {
-				$preloadLinks = $head->httpLinkHeaders();
-
 				if ( class_exists( '\\FeatherCache\\ServerBridge' ) && method_exists( ServerBridge::class, 'emitCacheHeaders' ) ) {
 					ServerBridge::emitCacheHeaders( (int) ( $sett['cache_ttl'] ?? 3600 ), $reqPath, $mobile, $hasLangCookie, $isSwrRebuild );
 				} elseif ( ! empty( $sett['serve_header'] ) ) {
@@ -293,7 +321,7 @@ final class HtmlPipeline {
 				self::storePage( $out, $sett, $key, $mobile, $reqUrl, $reqPath, $preloadLinks, $hasLangCookie );
 			} elseif ( $cacheable && ( 'cli' === PHP_SAPI || $isSwrRebuild ) ) {
 				// Allow CLI test harness (tests/run-tests.php) and detached SWR rebuilds to write cache cleanly.
-				self::storePage( $out, $sett, $key, $mobile, $reqUrl, $reqPath, $head->httpLinkHeaders(), $hasLangCookie );
+				self::storePage( $out, $sett, $key, $mobile, $reqUrl, $reqPath, $preloadLinks, $hasLangCookie );
 			}
 
 			return $out;
@@ -370,7 +398,10 @@ final class HtmlPipeline {
 		}
 	}
 
-	private static function anyModuleActive( array $sett ): bool {
+	private static function anyModuleActive( array $sett, bool $safeMode = false ): bool {
+		if ( $safeMode ) {
+			return ! empty( $sett['page_cache'] );
+		}
 		return ! empty( $sett['page_cache'] )
 			|| self::isFontsActive( $sett )
 			|| self::isCssActive( $sett )

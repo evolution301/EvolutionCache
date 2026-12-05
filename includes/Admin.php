@@ -8,7 +8,7 @@
  *  - Zero inline JS handlers (CSP-safe); CSS/JS assets loaded ONLY on toplevel_page_feathercache
  *  - Pure-fill black SVG sidebar icon compatible with all 9 WP admin color schemes
  *  - Single <form action="options.php"> wraps both Cache & Frontend tabs via CSS visibility
- *    (never disabling hidden inputs) so all 45 settings submit intact on every save
+ *    (never disabling hidden inputs) so all 46 settings submit intact on every save
  *  - Diff-aware update_option hook auto-flushes cached pages when rendering settings change
  *    (skipping api_key, warmer_enabled, warmer_limit, purge_mode, purge_on_save)
  *
@@ -211,8 +211,8 @@ final class Admin {
 			return;
 		}
 
-		// If the admin manually re-enabled optimizations while Safe Mode was active, clear the safe-mode flag.
-		if ( Options::isSafeMode() && 'cache_only' !== Options::detectPreset( $newValue ) ) {
+		// If the admin manually re-enabled any frontend optimization while Safe Mode was active, clear Safe Mode cleanly.
+		if ( Options::isSafeMode() && Options::hasFrontendOptimizationsEnabled( $newValue ) ) {
 			Options::clearSafeModeFlag();
 		}
 
@@ -306,7 +306,21 @@ final class Admin {
 				)
 			);
 
-			$noecUrl = add_query_arg( 'noec', '1', Dropin::canonicalHomeUrl( $path ) );
+			$rawQuery = (string) wp_parse_url( $reqUri, PHP_URL_QUERY );
+			$baseNoec = Dropin::canonicalHomeUrl( $path );
+			if ( '' !== $rawQuery ) {
+				$qParams = array();
+				parse_str( $rawQuery, $qParams );
+				foreach ( array_keys( $qParams ) as $qk ) {
+					if ( 'noec' === strtolower( (string) $qk ) ) {
+						unset( $qParams[ $qk ] );
+					}
+				}
+				if ( ! empty( $qParams ) ) {
+					$baseNoec .= ( false === strpos( $baseNoec, '?' ) ? '?' : '&' ) . http_build_query( $qParams );
+				}
+			}
+			$noecUrl = add_query_arg( 'noec', '1', $baseNoec );
 			$bar->add_node(
 				array(
 					'id'     => 'evolutioncache-noec-preview',
@@ -2009,8 +2023,8 @@ final class Admin {
 		?>
 		<div class="ec-field-row">
 			<div class="ec-field-info">
-				<label class="ec-field-label" for="<?php echo esc_attr( $id ); ?>"><?php echo wp_kses( $label, array( 'code' => array() ) ); ?></label>
-				<p class="ec-field-help"><?php echo wp_kses( $helpHtml, array( 'code' => array() ) ); ?></p>
+				<label class="ec-field-label" for="<?php echo esc_attr( $id ); ?>"><?php echo wp_kses( $label, array( 'code' => array(), 'strong' => array() ) ); ?></label>
+				<p class="ec-field-help"><?php echo wp_kses( $helpHtml, array( 'code' => array(), 'strong' => array() ) ); ?></p>
 			</div>
 			<div class="ec-field-control">
 				<input
@@ -2043,7 +2057,7 @@ final class Admin {
 		<div class="ec-field-row">
 			<div class="ec-field-info">
 				<label class="ec-field-label" for="<?php echo esc_attr( $id ); ?>"><?php echo esc_html( $label ); ?></label>
-				<p class="ec-field-help"><?php echo wp_kses( $helpHtml, array( 'code' => array() ) ); ?></p>
+				<p class="ec-field-help"><?php echo wp_kses( $helpHtml, array( 'code' => array(), 'strong' => array() ) ); ?></p>
 			</div>
 			<div class="ec-field-control">
 				<input
@@ -2077,7 +2091,7 @@ final class Admin {
 		?>
 		<div class="ec-textarea-field">
 			<label class="ec-field-label" for="<?php echo esc_attr( $id ); ?>"><?php echo esc_html( $label ); ?></label>
-			<p class="ec-field-help"><?php echo wp_kses( $helpHtml, array( 'code' => array() ) ); ?></p>
+			<p class="ec-field-help"><?php echo wp_kses( $helpHtml, array( 'code' => array(), 'strong' => array() ) ); ?></p>
 			<textarea
 				id="<?php echo esc_attr( $id ); ?>"
 				name="<?php echo esc_attr( $opt . '[' . $key . ']' ); ?>"

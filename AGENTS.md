@@ -38,7 +38,7 @@ rotates the internal SWR revalidation HMAC secret).
 | `/settings` | POST | AI-safe settings tuning: `{"append":{"js_delay_exclude":["swiper"]}}`, `{"remove":{...}}`, `{"preset":"turbo|balanced|cache_only"}`, `{"safe_mode":true|false}`, `{"rollback":true}`, or partial `{"settings":{...}}` (auto-snapshots before change, never mutates `api_key`, auto-flushes or precision `purge_urls`) |
 
 Diagnostic bypass URL parameter / 原样无优化对比参数:
-Append `?noec=1` to any site URL to bypass page cache and ALL CSS/JS/image/font rewrites (`X-FeatherCache: BYPASS (noec)`, `Cache-Control: no-store`). Compare `<url>` vs `<url>?noec=1` first before tuning exclusions.
+Append `?noec=1` (or bare `?noec`) to any site URL to bypass page cache and ALL CSS/JS/image/font rewrites (`X-FeatherCache: BYPASS (noec)`, `Cache-Control: no-store`, `CDN-Cache-Control: no-store`, `X-LiteSpeed-Cache-Control: no-cache`). Explicit falsy `?noec=0` / `false` / `off` flows through normal caching and optimization. Compare `<url>` vs `<url>?noec=1` first before tuning exclusions.
 
 Examples / 示例:
 
@@ -106,7 +106,7 @@ advanced-cache.php        Standalone drop-in source (IIFE, zero WP funcs, pure-b
 uninstall.php             Clean full removal (drop-in, WP_CACHE, options, crons, cache dir)
 includes/
   KeyNormalizer.php       Pure-PHP (zero WP funcs) URL/host/scheme/query/cookie/multilingual normalizer
-  Options.php             47-key schema (45 UI controls), strict BOOL/INT/ENUM/RULE/CSS sanitizer, patch(), rotateApiKey()
+  Options.php             48-key schema (46 UI controls), presets, isolated safe-mode/rollback snapshots, strict sanitizer, patch(), rotateApiKey()
   CacheStore.php          SHA-256 pure-body storage (.meta.json/.html/.gz/.br), locks, Critical CSS, stats breakdown, GC
   CacheKey.php            WP-context wrapper delegating to KeyNormalizer
   CacheRules.php          isOptimizableRequest() (decoupled from page_cache) + isCacheableRequest/Response

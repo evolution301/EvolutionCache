@@ -12,9 +12,10 @@ defined( 'ABSPATH' ) || exit;
 
 final class Options {
 
-	const OPT           = 'feathercache_settings';
-	const SNAPSHOT_OPT  = 'feathercache_settings_snapshot';
-	const SAFE_MODE_OPT = 'feathercache_safe_mode';
+	const OPT               = 'feathercache_settings';
+	const SNAPSHOT_OPT      = 'feathercache_settings_snapshot';
+	const SAFE_SNAPSHOT_OPT = 'feathercache_safe_mode_snapshot';
+	const SAFE_MODE_OPT     = 'feathercache_safe_mode';
 
 	/**
 	 * Rule/list keys supporting safe append/remove line operations via REST/CLI.
@@ -438,12 +439,53 @@ final class Options {
 	}
 
 	/**
-	 * Clear the safe-mode flag (e.g. when the user manually re-enables optimizations).
+	 * Whether any frontend HTML/CSS/JS/Image/Font/Section/A11y optimization toggle is enabled.
+	 */
+	public static function hasFrontendOptimizationsEnabled( ?array $s = null ): bool {
+		$cur = null === $s ? self::all() : $s;
+		if ( 'off' !== (string) ( $cur['js_mode'] ?? 'delay' ) ) {
+			return true;
+		}
+		$optBoolKeys = array(
+			'minify_html',
+			'css_minify',
+			'css_defer',
+			'css_inline_optimize',
+			'css_auto_critical',
+			'css_rucss_core',
+			'css_font_display',
+			'no_trans_boot',
+			'img_lazy',
+			'img_lcp',
+			'img_resize',
+			'img_dimensions',
+			'img_sizes_fix',
+			'img_avif_webp',
+			'embed_facade',
+			'fonts_preconnect',
+			'fonts_preload',
+			'fonts_metric_override',
+			'fonts_hero_optional',
+			'section_cv_auto',
+			'speculation_rules',
+			'a11y_fix',
+		);
+		foreach ( $optBoolKeys as $k ) {
+			if ( ! empty( $cur[ $k ] ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Clear the safe-mode flag & its dedicated emergency backup (e.g. when the user manually re-enables optimizations).
 	 */
 	public static function clearSafeModeFlag(): void {
 		if ( self::isSafeMode() ) {
 			update_option( self::SAFE_MODE_OPT, 0, false );
 		}
+		delete_option( self::SAFE_SNAPSHOT_OPT );
 	}
 
 	/**
@@ -459,44 +501,83 @@ final class Options {
 		}
 		$clean = self::patch( $presets[ $preset ]['settings'] );
 		if ( 'cache_only' !== $preset ) {
-			update_option( self::SAFE_MODE_OPT, 0, false );
+			self::clearSafeModeFlag();
 		}
 		return $clean;
 	}
 
 	/**
-	 * Enter Emergency Safe Mode: snapshots pre-emergency settings once (without overwriting
-	 * an existing pre-emergency backup on repeated clicks) and switches to pure cache_only.
+	 * Enter Emergency Safe Mode: snapshots pre-emergency settings into a dedicated isolated key
+	 * (`SAFE_SNAPSHOT_OPT`, never overwritten by regular REST patches or repeated clicks),
+	 * disables all frontend rewrites, and preserves the site's original `page_cache` switch
+	 * (so "frontend-only" sites with page_cache=0 do NOT have page caching forcibly enabled).
 	 */
 	public static function enterSafeMode( string $reason = 'safe_mode' ): array {
+		$cur = self::all();
 		if ( ! self::isSafeMode() ) {
-			self::saveSnapshot( $reason );
+			$snapSettings = $cur;
+			unset( $snapSettings['api_key'] );
+			$snap = array(
+				'saved_at' => time(),
+				'reason'   => sanitize_key( $reason ) ?: 'safe_mode',
+				'preset'   => self::detectPreset( $snapSettings ),
+				'settings' => $snapSettings,
+			);
+			update_option( self::SAFE_SNAPSHOT_OPT, $snap, false );
+			// Also mirror to general snapshot so UI shows a valid rollback entry immediately.
+			update_option( self::SNAPSHOT_OPT, $snap, false );
 		}
-		$presets = self::presets();
-		$clean   = self::patch( $presets['cache_only']['settings'] );
+		$presets               = self::presets();
+		$safePatch             = $presets['cache_only']['settings'];
+		$safePatch['page_cache'] = empty( $cur['page_cache'] ) ? 0 : 1;
+		$clean                 = self::patch( $safePatch );
 		update_option( self::SAFE_MODE_OPT, 1, false );
 		return $clean;
 	}
 
 	/**
-	 * Exit Emergency Safe Mode: restores the saved pre-emergency snapshot (preserving current API key),
-	 * or falls back to turbo defaults if no snapshot exists.
+	 * Exit Emergency Safe Mode (idempotent):
+	 * - If NOT currently in Safe Mode, returns current settings untouched (never corrupts active config).
+	 * - Otherwise restores the dedicated pre-emergency snapshot (preserving current API key AND any
+	 *   exclusion/whitelist rules added or edited during Safe Mode troubleshooting).
 	 */
 	public static function exitSafeMode(): array {
-		$snap = self::getSnapshot();
-		if ( null !== $snap ) {
-			$restored = self::patch( $snap['settings'] );
-			update_option( self::SAFE_MODE_OPT, 0, false );
+		if ( ! self::isSafeMode() ) {
+			return self::all();
+		}
+
+		$cur      = self::all();
+		$safeSnap = get_option( self::SAFE_SNAPSHOT_OPT, null );
+		$snap     = ( is_array( $safeSnap ) && ! empty( $safeSnap['settings'] ) && is_array( $safeSnap['settings'] ) )
+			? $safeSnap
+			: self::getSnapshot();
+
+		if ( is_array( $snap ) && ! empty( $snap['settings'] ) && is_array( $snap['settings'] ) ) {
+			$target = $snap['settings'];
+			unset( $target['api_key'] );
+			// Preserve any exclusion/whitelist adjustments made during Safe Mode troubleshooting.
+			foreach ( self::APPENDABLE_RULE_KEYS as $rk ) {
+				$curVal  = (string) ( $cur[ $rk ] ?? '' );
+				$origVal = (string) ( $target[ $rk ] ?? '' );
+				if ( $curVal !== $origVal ) {
+					$target[ $rk ] = $curVal;
+				}
+			}
+			$restored = self::patch( $target );
+			self::clearSafeModeFlag();
 			return $restored;
 		}
-		$presets = self::presets();
-		$clean   = self::patch( $presets['turbo']['settings'] );
-		update_option( self::SAFE_MODE_OPT, 0, false );
+
+		$presets               = self::presets();
+		$fallback              = $presets['turbo']['settings'];
+		$fallback['page_cache'] = empty( $cur['page_cache'] ) ? 0 : 1;
+		$clean                 = self::patch( $fallback );
+		self::clearSafeModeFlag();
 		return $clean;
 	}
 
 	/**
-	 * Restore the latest settings snapshot (preserving current API key).
+	 * Restore the latest settings snapshot (preserving current API key) and always exit Safe Mode cleanly.
 	 */
 	public static function restoreSnapshot(): ?array {
 		$snap = self::getSnapshot();
@@ -504,9 +585,7 @@ final class Options {
 			return null;
 		}
 		$restored = self::patch( $snap['settings'] );
-		if ( 'cache_only' !== self::detectPreset( $restored ) ) {
-			update_option( self::SAFE_MODE_OPT, 0, false );
-		}
+		self::clearSafeModeFlag();
 		return $restored;
 	}
 

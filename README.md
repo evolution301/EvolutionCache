@@ -10,14 +10,14 @@
 <a id="english"></a>
 ## English
 
-EvolutionCache v2.1 stores fully rendered pages as pure-body static files (`.html`, `.html.gz` level 9, `.html.br` level 9) separated from ~200B `.meta.json` metadata, and serves them **before WordPress even boots** via a single-file self-contained `advanced-cache.php` drop-in. On cache misses, a deterministic HTML5-safe optimization pipeline optimizes CSS, JS, LCP/responsive images, fonts, below-the-fold sections, and accessibility **once** — targeting 98–100 PageSpeed Insights on both Mobile and Desktop without bloated DOM sharding or fake-LCP tricks.
+EvolutionCache v2.2 stores fully rendered pages as pure-body static files (`.html`, `.html.gz` level 9, `.html.br` level 9) separated from ~200B `.meta.json` metadata, and serves them **before WordPress even boots** via a single-file self-contained `advanced-cache.php` drop-in. On cache misses, a deterministic HTML5-safe optimization pipeline optimizes CSS, JS, LCP/responsive images, fonts, below-the-fold sections, and accessibility **once** — targeting 98–100 PageSpeed Insights on both Mobile and Desktop without bloated DOM sharding or fake-LCP tricks.
 
 - **No license keys. No telemetry. Zero Composer/third-party libraries. Zero outbound external requests.**
 - **Fail-open by design:** every module runs inside an independent `try/catch` boundary and falls back to original HTML — a rule can never white-screen your site.
 - **Universal WordPress compatibility:** works out of the box across Elementor / Hello Elementor, Gutenberg / FSE, GeneratePress, Astra, Kadence, WooCommerce, TranslatePress / WPML / Polylang (incl. RTL & subdirectory installs), and AI-built landing pages.
 - **AI-ready:** 9 REST API endpoints (`X-EvolutionCache-Key` or Application Password) + WP-CLI + [`AGENTS.md`](AGENTS.md) so Codex, ZCode, Claude Code, WorkBuddy, or Cursor can operate the plugin autonomously.
 
-### Features (v2.1)
+### Features (v2.2)
 
 | Module | What it does |
 |---|---|
@@ -75,14 +75,14 @@ WordPress 5.8+, PHP 7.4+ (tested on PHP 7.4 / 8.2 / 8.4), Apache / Nginx / LiteS
 <a id="中文说明"></a>
 ## 中文说明
 
-EvolutionCache v2.1 是面向**全生态 WordPress 网站**（Elementor / Hello Elementor、Gutenberg / FSE、GeneratePress、Astra、Kadence、WooCommerce、TranslatePress / WPML / Polylang 多语种含 RTL 与子目录安装，以及 AI 建站落地页）打造的轻量级整页缓存与前端双 100 加速引擎。
+EvolutionCache v2.2 是面向**全生态 WordPress 网站**（Elementor / Hello Elementor、Gutenberg / FSE、GeneratePress、Astra、Kadence、WooCommerce、TranslatePress / WPML / Polylang 多语种含 RTL 与子目录安装，以及 AI 建站落地页）打造的轻量级整页缓存与前端双 100 加速引擎。
 
 - **无许可证、无遥测、零第三方库、零前端外网请求（1A 铁律）。**
 - **100% 白帽真优化**：坚决不用假 LCP 透明 PNG 或破坏 `lcp-discovery` 的黑科技，以极低 CPU/Inode 开销冲击 Mobile & Desktop 双 98–100 分。
 - **fail-open 架构**：每个模块独立容错，出错自动回退原始 HTML，绝不白屏。
 - **AI 一等公民**：9 个 REST 端点（支持 `X-EvolutionCache-Key` 密钥头或应用密码）+ WP-CLI + [`AGENTS.md`](AGENTS.md)。
 
-### 核心能力一览（v2.1）
+### 核心能力一览（v2.2）
 
 | 模块 | 说明 |
 |---|---|

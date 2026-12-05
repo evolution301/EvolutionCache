@@ -135,4 +135,4 @@ wp evolutioncache config
 
 ### 安全约定
 
-所有端点均强制校验 `manage_options` 或 `hash_equals` 密钥匹配；`GET /settings` 永不返回明文密钥；`/purge` 严格校验同源或根相对路径且上限 100 条；`/critical-css` 经专用 CSS 清洗器拦截 `</style` 注入且封顶 64KB；插件自身严守 1A 铁律，永不发起任何对外网络请求。
+所有端点均强制校验 `manage_options` 或 `hash_equals` 密钥匹配；`GET /settings` 永不返回明文密钥；`POST /settings` 仅接受白名单配置与 `append`/`remove`/`preset`/`safe_mode`/`rollback`（严禁修改 `api_key`，自动存快照并严格类型校验）；`?noec=1` 提供免改配置的原样对比直出（自动附 `Cache-Control: no-store`、`CDN-Cache-Control: no-store`、`X-LiteSpeed-Cache-Control: no-cache`）；`/purge` 严格校验同源或根相对路径且上限 100 条；`/critical-css` 经专用 CSS 清洗器拦截 `</style` 注入且封顶 64KB；插件自身严守零遥测与零前台外连铁律。

@@ -3,6 +3,27 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.2.1] - 2026-12-05
+
+### Fixed / 修复
+- **True Zero-Rewrite Safe Mode, Isolated Emergency Snapshot & Preserved `page_cache` (`HtmlPipeline` + `Options` + `uninstall.php`)**:
+  - Guaranteed `HtmlPipeline::process()` skips 100% of frontend rewrites during Emergency Safe Mode (including manual `critical_css` injection and WP 6.8+ default `<script type="speculationrules">` rewriting), and `HtmlPipeline::boot()` skips buffering completely when Safe Mode is active with `page_cache=0`.
+  - Isolated the Emergency Safe Mode backup in dedicated option `feathercache_safe_mode_snapshot` (cleaned on uninstall) so regular REST patches, preset switches, or no-ops can never overwrite the pre-emergency backup.
+  - Preserved the site's original `page_cache` toggle when entering Safe Mode (frontend-only sites with `page_cache=0` are no longer forced into `page_cache=1`).
+  - Made `Options::exitSafeMode()` strictly idempotent when Safe Mode is OFF (never mutating active config or restoring unrelated snapshots), preserved exclusion/whitelist lines added during Safe Mode troubleshooting upon exit, and ensured `Options::restoreSnapshot()` always clears Safe Mode cleanly.
+- **Strict Validation & Control Flow Hardening on `POST /wp-json/evolutioncache/v1/settings` (`Rest`)**:
+  - Added strict type/boolean/integer/enum/rule-map validation: `"false"`/`"0"` booleans (including `rollback`) parse accurately; arrays/objects, invalid enums (no silent fallback to aggressive `delay`), invalid integers, unknown keys, and `api_key`-only requests return `400 WP_Error` with zero PHP warnings.
+  - Supported `{"safe_mode": false, "preset": "balanced"}` cleanly while rejecting contradictory combinations (`rollback` + `safe_mode`/`preset`, or `safe_mode: true` + non-`cache_only` preset) with `400`.
+  - Prevented no-op requests (`changed_keys: []`) from overwriting valid rollback snapshots or triggering redundant cache flushes.
+- **`?noec` Full-Chain Consistency (`KeyNormalizer` + `advanced-cache.php` + `HtmlPipeline` + `Admin`)**:
+  - Treated explicit falsy values (`?noec=0`, `?noec=false`, `?noec=off`, `?noec=no`) as normal cacheable/optimizable requests (stripping falsy `noec` during query normalization so cached pages hit cleanly), while `?noec=1` / `?noec` / `?%6eoec=1` bypass cleanly.
+  - Moved drop-in `?noec` header emission after `config.json` load and subdirectory admin checks, respected `serve_header=0`, added `CDN-Cache-Control: no-store` and `X-LiteSpeed-Cache-Control: no-cache`, restricted `HtmlPipeline::boot()` `?noec` interception to frontend `GET/HEAD` requests, and preserved existing frontend query parameters in the Admin Bar `?noec=1` shortcut.
+- **Admin UI, WP-CLI, RTL CSS & Upgrade Polish (`Admin` + `Cli` + `admin.css` + `feathercache.php`)**:
+  - Allowed `<strong>` inside `Admin::renderSwitchRow()` / `renderNumberRow()` / `renderTextareaField()` `wp_kses` help text.
+  - Added `Dropin::ensureRuntime(true)` + `Warmer::syncSchedule()` to WP-CLI `safe-mode`/`rollback`, idempotent `safe-mode off`, updated Docblock & `wp evolutioncache status` (`preset` / `safe_mode`).
+  - Fixed `.ec-advanced-chevron` physical border orientation (`border-right`/`border-bottom`) for RTL admin screens and added `.ec-preset-card` / `.ec-advanced-chevron` to `prefers-reduced-motion`.
+  - Added `< 2.2.1` upgrade hook in `Plugin::upgrade()` to refresh the standalone drop-in automatically.
+
 ## [2.2.0] - 2026-12-05
 
 ### Added / 新增

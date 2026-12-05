@@ -68,6 +68,7 @@ unset( $__fc_c, $__fc_clean, $__fc_cfg );
 /* 3. Options + transients (including feathercache_version). */
 delete_option( 'feathercache_settings' );
 delete_option( 'feathercache_settings_snapshot' );
+delete_option( 'feathercache_safe_mode_snapshot' );
 delete_option( 'feathercache_safe_mode' );
 delete_option( 'feathercache_version' );
 delete_option( 'feathercache_last_flush' );
