@@ -34,6 +34,7 @@ final class HtmlPipeline {
 			'\\FeatherCache\\Html\\HeadInjector' => __DIR__ . '/Html/HeadInjector.php',
 			'\\FeatherCache\\Opt\\CssMinifier'   => __DIR__ . '/Opt/CssMinifier.php',
 			'\\FeatherCache\\Opt\\CssSplitter'   => __DIR__ . '/Opt/CssSplitter.php',
+			'\\FeatherCache\\Opt\\Js'            => __DIR__ . '/Opt/Js.php',
 			'\\FeatherCache\\Opt\\FontMetrics'   => __DIR__ . '/Opt/FontMetrics.php',
 			'\\FeatherCache\\Opt\\Fonts'         => __DIR__ . '/Opt/Fonts.php',
 			'\\FeatherCache\\Opt\\ImageQueue'    => __DIR__ . '/Opt/ImageQueue.php',
@@ -70,6 +71,19 @@ final class HtmlPipeline {
 			return;
 		}
 
+		// Recognize real WP script handles (and paired inline blocks) before WP Hide / obfuscators rewrite id/src in OB.
+		if ( 'delay' === (string) ( $sett['js_mode'] ?? 'delay' )
+			&& function_exists( 'add_filter' )
+			&& class_exists( Opt\Js::class )
+		) {
+			if ( method_exists( Opt\Js::class, 'tagScriptHandle' ) ) {
+				add_filter( 'script_loader_tag', array( Opt\Js::class, 'tagScriptHandle' ), 1, 3 );
+			}
+			if ( method_exists( Opt\Js::class, 'tagInlineScriptAttrs' ) ) {
+				add_filter( 'wp_inline_script_attributes', array( Opt\Js::class, 'tagInlineScriptAttrs' ), 1, 2 );
+			}
+		}
+
 		ob_start( array( __CLASS__, 'process' ) );
 	}
 
@@ -80,12 +94,12 @@ final class HtmlPipeline {
 		try {
 			// Guard against REST/AJAX/XML-RPC defined after plugins_loaded (-999999).
 			if ( defined( 'REST_REQUEST' ) || defined( 'DOING_AJAX' ) || defined( 'XMLRPC_REQUEST' ) ) {
-				return $html;
+				return self::stripMarkersFailOpen( $html );
 			}
 			if ( function_exists( 'headers_list' ) ) {
 				foreach ( headers_list() as $hdr ) {
 					if ( 0 === stripos( $hdr, 'content-type:' ) && false === stripos( $hdr, 'text/html' ) ) {
-						return $html;
+						return self::stripMarkersFailOpen( $html );
 					}
 				}
 			}
@@ -99,11 +113,11 @@ final class HtmlPipeline {
 
 			// Absurdly small or large pages are left untouched (CPU/memory guard).
 			if ( strlen( $html ) < 500 || strlen( $html ) > 4 * 1024 * 1024 ) {
-				return $html;
+				return self::stripMarkersFailOpen( $html );
 			}
 			$trimmedStart = ltrim( $html, " \t\n\r\0\x0B\xEF\xBB\xBF" );
 			if ( '' === $trimmedStart || '<' !== $trimmedStart[0] || false === stripos( $html, '<html' ) ) {
-				return $html;
+				return self::stripMarkersFailOpen( $html );
 			}
 
 			// Resolve full normalized key descriptor (returns null on invalid Host/URI/query -> never poisons homepage!).
@@ -204,6 +218,9 @@ final class HtmlPipeline {
 				$jsActive,
 				'js'
 			);
+			if ( false !== stripos( $out, 'data-ec-h' ) ) {
+				$out = self::stripMarkersFailOpen( $out );
+			}
 			$out = self::apply(
 				function ( string $h ) use ( $head ) {
 					return $head->commit( $h );
@@ -244,8 +261,22 @@ final class HtmlPipeline {
 			return $out;
 		} catch ( \Throwable $e ) {
 			self::log( 'pipeline: ' . $e->getMessage() );
-			return $html; // Fail-open: serve original HTML untouched.
+			return self::stripMarkersFailOpen( $html ); // Fail-open: serve original HTML cleanly.
 		}
+	}
+
+	private static function stripMarkersFailOpen( string $html ): string {
+		if ( false === stripos( $html, 'data-ec-h' ) ) {
+			return $html;
+		}
+		try {
+			if ( class_exists( Opt\Js::class ) && method_exists( Opt\Js::class, 'stripHandleMarkers' ) ) {
+				return Opt\Js::stripHandleMarkers( $html );
+			}
+		} catch ( \Throwable $_ ) { // phpcs:ignore
+			// Fall through to raw HTML.
+		}
+		return $html;
 	}
 
 	/**

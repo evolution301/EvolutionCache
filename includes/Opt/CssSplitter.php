@@ -224,11 +224,10 @@ final class CssSplitter {
 	 * @return array{ok:bool,critical:string,non_critical:string}
 	 */
 	private static function splitBlockList( string $css, HtmlContext $ctx, int $budgetBytes, array &$criticalKeys ): array {
-		$statements  = CssMinifier::splitTopLevel( $css );
-		$crit        = '';
-		$nonCrit     = '';
-		$critLen     = 0;
+		$statements = CssMinifier::splitTopLevel( $css );
+		$items      = array();
 
+		// Pass 1: Classify each statement & capture collision keys without splitting colliding rules prematurely.
 		foreach ( $statements as $stmt ) {
 			$trimmed = self::ltrimComments( $stmt );
 			if ( '' === $trimmed ) {
@@ -238,103 +237,100 @@ final class CssSplitter {
 
 			// At-rules.
 			if ( '@' === $trimmed[0] ) {
-				// @import or @charset must stay safe — if @import exists, fail-open on splitting.
 				if ( 0 === stripos( $trimmed, '@import' ) ) {
 					return array( 'ok' => false, 'critical' => '', 'non_critical' => $css );
 				}
 				if ( 0 === stripos( $trimmed, '@charset' ) ) {
-					continue; // Inline <style> does not use @charset.
+					continue;
 				}
 				if ( 0 === stripos( $trimmed, '@font-face' ) ) {
-					$crit    .= $stmt;
-					$critLen += strlen( $stmt );
-					if ( $critLen > $budgetBytes ) {
-						return array( 'ok' => false, 'critical' => '', 'non_critical' => $css );
-					}
+					$items[] = array( 'kind' => 'raw', 'stmt' => $stmt, 'crit' => true, 'keys' => array() );
 					continue;
 				}
 				if ( 0 === stripos( $trimmed, '@keyframes' ) || 0 === stripos( $trimmed, '@-webkit-keyframes' ) ) {
-					// Keyframes can safely live in non-critical unless tiny.
-					if ( strlen( $stmt ) <= 256 ) {
-						$crit    .= $stmt;
-						$critLen += strlen( $stmt );
-					} else {
-						$nonCrit .= $stmt;
-					}
+					$items[] = array( 'kind' => 'raw', 'stmt' => $stmt, 'crit' => ( strlen( $stmt ) <= 256 ), 'keys' => array() );
 					continue;
 				}
 
-				// @media / @supports / @container: split inside while keeping @media wrapper (incl. Desktop min-width:901px!).
 				if ( 0 === stripos( $trimmed, '@media' ) || 0 === stripos( $trimmed, '@supports' ) || 0 === stripos( $trimmed, '@container' ) ) {
 					$brace = self::findBraceOutsideComments( $stmt, $leadOffset );
 					$last  = strrpos( $stmt, '}' );
 					if ( null !== $brace && false !== $last && $last > $brace ) {
 						$header      = substr( $stmt, 0, $brace + 1 );
 						$headerClean = substr( $stmt, $leadOffset, $brace + 1 - $leadOffset );
-						// Print-only media never belongs in critical CSS.
 						if ( preg_match( '/^@media\s+print\b/i', trim( $headerClean ) ) ) {
-							$nonCrit .= $stmt;
+							$items[] = array( 'kind' => 'raw', 'stmt' => $stmt, 'crit' => false, 'keys' => array() );
 							continue;
 						}
-						$inner = substr( $stmt, $brace + 1, $last - $brace - 1 );
-						$sub   = self::splitBlockList( $inner, $ctx, $budgetBytes - $critLen, $criticalKeys );
+						$inner   = substr( $stmt, $brace + 1, $last - $brace - 1 );
+						$subKeys = $criticalKeys;
+						$sub     = self::splitBlockList( $inner, $ctx, $budgetBytes, $subKeys );
 						if ( ! $sub['ok'] ) {
 							return array( 'ok' => false, 'critical' => '', 'non_critical' => $css );
 						}
-						if ( '' !== $sub['critical'] ) {
-							$wrapped  = $header . $sub['critical'] . '}';
-							$crit    .= $wrapped;
-							$critLen += strlen( $wrapped );
+						foreach ( $subKeys as $sk => $_ ) {
+							$criticalKeys[ $sk ] = true;
 						}
-						if ( '' !== $sub['non_critical'] ) {
-							$nonCrit .= $header . $sub['non_critical'] . '}';
-						}
-						if ( $critLen > $budgetBytes ) {
-							return array( 'ok' => false, 'critical' => '', 'non_critical' => $css );
-						}
+						$items[] = array(
+							'kind'       => 'container',
+							'header'     => $header,
+							'inner'      => $inner,
+							'sub_crit'   => $sub['critical'],
+							'sub_nc'     => $sub['non_critical'],
+							'crit'       => '' !== $sub['critical'],
+							'keys'       => array_keys( $subKeys ),
+							'has_nc'     => '' !== $sub['non_critical'],
+							'keys_count' => count( $criticalKeys ),
+						);
 						continue;
 					}
 				}
 
 				// @layer ordering / unknown at-rules stay critical to preserve cascade layers.
-				$crit    .= $stmt;
-				$critLen += strlen( $stmt );
-				if ( $critLen > $budgetBytes ) {
-					return array( 'ok' => false, 'critical' => '', 'non_critical' => $css );
-				}
+				$items[] = array( 'kind' => 'raw', 'stmt' => $stmt, 'crit' => true, 'keys' => array() );
 				continue;
 			}
 
 			// Standard CSS rule: selector { declarations }
 			$brace = self::findBraceOutsideComments( $stmt, $leadOffset );
 			if ( null === $brace ) {
-				$nonCrit .= $stmt;
+				$items[] = array( 'kind' => 'raw', 'stmt' => $stmt, 'crit' => false, 'keys' => array() );
 				continue;
 			}
-			$prelude = trim( substr( $stmt, $leadOffset, $brace - $leadOffset ) );
-			$body    = substr( $stmt, $brace );
+			$prelude  = trim( substr( $stmt, $leadOffset, $brace - $leadOffset ) );
+			$body     = substr( $stmt, $brace );
+			$ruleKeys = self::extractCollisionKeys( $prelude );
 
 			$isCritical = false;
 
 			// 1. Global base rules / CSS variables.
-			if ( self::isGlobalBaseSelector( $prelude ) || false !== strpos( $body, '--' ) && false !== stripos( $prelude, ':root' ) ) {
+			if ( self::isGlobalBaseSelector( $prelude ) || ( false !== strpos( $body, '--' ) && false !== stripos( $prelude, ':root' ) ) ) {
 				$isCritical = true;
 			}
 
-			// 2. Red-Team P0 #4 RTL protection: on RTL pages, keep .rtl / [dir*=rtl] overrides paired with critical layer.
-			if ( ! $isCritical && $ctx->isRtl && self::isRtlSelector( $prelude ) ) {
-				$isCritical = true;
-			}
-
-			// 3. Above-the-fold DOM match.
+			// 2. Above-the-fold DOM match.
 			if ( ! $isCritical && self::selectorMatchesTokens( $prelude, $ctx->atfTokens, false ) ) {
 				$isCritical = true;
 			}
 
-			// 4. Cascade collision protection: if any selector key in this rule collides with
-			//    a selector already placed in Critical CSS, keep it in Critical CSS so the
-			//    deferred non-critical sheet CANNOT overwrite Critical rules when loaded!
-			$ruleKeys = self::extractCollisionKeys( $prelude );
+			// 3. RTL protection (cascade-safe): on RTL pages, only promote an RTL selector if its
+			//    subject is global/body/html OR already in criticalKeys (below-fold `.rtl .card`
+			//    stays paired with its below-fold `.grid .card` in Non-Critical so later LTR rules
+			//    can NEVER overwrite earlier RTL rules!).
+			if ( ! $isCritical && $ctx->isRtl && self::isRtlSelector( $prelude ) ) {
+				if ( empty( $ruleKeys ) ) {
+					$isCritical = true;
+				} else {
+					foreach ( $ruleKeys as $rk ) {
+						if ( 'body' === $rk || 'html' === $rk || '.rtl' === $rk || isset( $criticalKeys[ $rk ] ) ) {
+							$isCritical = true;
+							break;
+						}
+					}
+				}
+			}
+
+			// 4. Forward cascade collision check against earlier critical keys.
 			if ( ! $isCritical ) {
 				foreach ( $ruleKeys as $rk ) {
 					if ( isset( $criticalKeys[ $rk ] ) ) {
@@ -345,16 +341,87 @@ final class CssSplitter {
 			}
 
 			if ( $isCritical ) {
-				$crit    .= $stmt;
-				$critLen += strlen( $stmt );
 				foreach ( $ruleKeys as $rk ) {
 					$criticalKeys[ $rk ] = true;
 				}
+			}
+
+			$items[] = array(
+				'kind' => 'rule',
+				'stmt' => $stmt,
+				'crit' => $isCritical,
+				'keys' => $ruleKeys,
+			);
+		}
+
+		// Pass 2: Bidirectional cascade-integrity fixed-point closure across BOTH top-level rules
+		// and nested @media/@supports/@container blocks. Guarantees that NO earlier non-critical rule
+		// (top-level or nested) shares a collision key with ANY later critical rule.
+		$changed = true;
+		while ( $changed ) {
+			$changed = false;
+			foreach ( $items as $idx => $it ) {
+				if ( 'rule' === $it['kind'] && ! $it['crit'] && ! empty( $it['keys'] ) ) {
+					foreach ( $it['keys'] as $rk ) {
+						if ( isset( $criticalKeys[ $rk ] ) ) {
+							$items[ $idx ]['crit'] = true;
+							foreach ( $it['keys'] as $addKey ) {
+								$criticalKeys[ $addKey ] = true;
+							}
+							$changed = true;
+							break;
+						}
+					}
+				} elseif ( 'container' === $it['kind'] && '' !== $it['sub_nc'] ) {
+					$curCount = count( $criticalKeys );
+					if ( $curCount > (int) ( $it['keys_count'] ?? 0 ) ) {
+						$beforeKeys = $curCount;
+						$reSplit    = self::splitBlockList( $it['inner'], $ctx, $budgetBytes, $criticalKeys );
+						if ( ! $reSplit['ok'] ) {
+							return array( 'ok' => false, 'critical' => '', 'non_critical' => $css );
+						}
+						$items[ $idx ]['sub_crit']   = $reSplit['critical'];
+						$items[ $idx ]['sub_nc']     = $reSplit['non_critical'];
+						$items[ $idx ]['keys_count'] = count( $criticalKeys );
+						if ( count( $criticalKeys ) > $beforeKeys ) {
+							$changed = true;
+						}
+					}
+				}
+			}
+		}
+
+		// Pass 3: Pure ordered emission of finalized Critical & Non-Critical CSS within strict budget.
+		$crit    = '';
+		$nonCrit = '';
+		$critLen = 0;
+
+		foreach ( $items as $it ) {
+			if ( 'container' === $it['kind'] ) {
+				$subCrit = $it['sub_crit'];
+				$subNc   = $it['sub_nc'];
+				if ( '' !== $subCrit ) {
+					$wrapped  = $it['header'] . $subCrit . '}';
+					$crit    .= $wrapped;
+					$critLen += strlen( $wrapped );
+					if ( $critLen > $budgetBytes ) {
+						return array( 'ok' => false, 'critical' => '', 'non_critical' => $css );
+					}
+				}
+				if ( '' !== $subNc ) {
+					$nonCrit .= $it['header'] . $subNc . '}';
+				}
+				continue;
+			}
+
+			if ( $it['crit'] ) {
+				$crit    .= $it['stmt'];
+				$critLen += strlen( $it['stmt'] );
 				if ( $critLen > $budgetBytes ) {
 					return array( 'ok' => false, 'critical' => '', 'non_critical' => $css );
 				}
 			} else {
-				$nonCrit .= $stmt;
+				$nonCrit .= $it['stmt'];
 			}
 		}
 
@@ -396,68 +463,74 @@ final class CssSplitter {
 		$selectors = self::splitSelectorList( $prelude );
 
 		foreach ( $selectors as $rawSel ) {
-			$sel = trim( $rawSel );
-			if ( '' === $sel ) {
+			$trimmedSel = trim( $rawSel );
+			if ( '' === $trimmedSel ) {
 				continue;
 			}
+			foreach ( self::expandFunctionalSelectorLists( $trimmedSel ) as $sel ) {
+				$sel = trim( $sel );
+				if ( '' === $sel ) {
+					continue;
+				}
 
-			// Strip ONLY unescaped attribute selectors [...] and (nested) pseudo-classes/elements :...(...)
-			// so Tailwind escaped classes like `.md\:grid-cols-2`, `.w-1\/2`, `.bg-\[\#fff\]` stay intact!
-			$clean = self::stripAttributesAndPseudos( $sel );
+				// Strip ONLY unescaped attribute selectors [...] and (nested) pseudo-classes/elements :...(...)
+				// so Tailwind escaped classes like `.md\:grid-cols-2`, `.w-1\/2`, `.bg-\[\#fff\]` stay intact!
+				$clean = self::stripAttributesAndPseudos( $sel );
 
-			// Extract explicit #ids and .classes (supporting CSS backslash & hex-digit escapes like .\32 xl\:grid-cols-2).
-			$hasExplicit = false;
-			$allMatched  = true;
+				// Extract explicit #ids and .classes (supporting CSS backslash & hex-digit escapes like .\32 xl\:grid-cols-2).
+				$hasExplicit = false;
+				$allMatched  = true;
 
-			if ( preg_match_all( '/(?<!\\\\)#((?:\\\\[0-9a-fA-F]{1,6}[ \t\r\n\f]?|\\\\.|[a-zA-Z0-9_-])+)/', $clean, $idMatches ) ) {
-				$hasExplicit = true;
-				foreach ( $idMatches[1] as $id ) {
-					$idLow = strtolower( self::unescapeCssIdent( $id ) );
-					if ( ! isset( $tokens['ids'][ $idLow ] ) ) {
+				if ( preg_match_all( '/(?<!\\\\)#((?:\\\\[0-9a-fA-F]{1,6}[ \t\r\n\f]?|\\\\.|[a-zA-Z0-9_-])+)/', $clean, $idMatches ) ) {
+					$hasExplicit = true;
+					foreach ( $idMatches[1] as $id ) {
+						$idLow = strtolower( self::unescapeCssIdent( $id ) );
+						if ( ! isset( $tokens['ids'][ $idLow ] ) ) {
+							$allMatched = false;
+							break;
+						}
+					}
+				}
+
+				if ( $allMatched && preg_match_all( '/(?<!\\\\)\.((?:\\\\[0-9a-fA-F]{1,6}[ \t\r\n\f]?|\\\\.|[a-zA-Z0-9_-])+)/', $clean, $clsMatches ) ) {
+					$hasExplicit = true;
+					foreach ( $clsMatches[1] as $cls ) {
+						$clsLow = strtolower( self::unescapeCssIdent( $cls ) );
+						if ( isset( $tokens['classes'][ $clsLow ] ) ) {
+							continue;
+						}
+						if ( $allowDynamicSafelist && self::isDynamicSafeClass( $clsLow ) ) {
+							continue;
+						}
 						$allMatched = false;
 						break;
 					}
 				}
-			}
 
-			if ( $allMatched && preg_match_all( '/(?<!\\\\)\.((?:\\\\[0-9a-fA-F]{1,6}[ \t\r\n\f]?|\\\\.|[a-zA-Z0-9_-])+)/', $clean, $clsMatches ) ) {
-				$hasExplicit = true;
-				foreach ( $clsMatches[1] as $cls ) {
-					$clsLow = strtolower( self::unescapeCssIdent( $cls ) );
-					if ( isset( $tokens['classes'][ $clsLow ] ) ) {
-						continue;
+				if ( $hasExplicit ) {
+					if ( $allMatched ) {
+						return true;
 					}
-					if ( $allowDynamicSafelist && self::isDynamicSafeClass( $clsLow ) ) {
-						continue;
-					}
-					$allMatched = false;
-					break;
+					continue;
 				}
-			}
 
-			if ( $hasExplicit ) {
-				if ( $allMatched ) {
+				// Pure element selector (e.g. `h1`, `header nav a`, `img`, `p`): check tag tokens.
+				if ( preg_match_all( '/\b([a-zA-Z][a-zA-Z0-9-]*)\b/', $clean, $tagMatches ) ) {
+					$tagsOk = true;
+					foreach ( $tagMatches[1] as $t ) {
+						$tLow = strtolower( $t );
+						if ( ! isset( $tokens['tags'][ $tLow ] ) ) {
+							$tagsOk = false;
+							break;
+						}
+					}
+					if ( $tagsOk ) {
+						return true;
+					}
+				} else {
+					// Universal or attribute-only selector: keep safe.
 					return true;
 				}
-				continue;
-			}
-
-			// Pure element selector (e.g. `h1`, `header nav a`, `img`, `p`): check tag tokens.
-			if ( preg_match_all( '/\b([a-zA-Z][a-zA-Z0-9-]*)\b/', $clean, $tagMatches ) ) {
-				$tagsOk = true;
-				foreach ( $tagMatches[1] as $t ) {
-					$tLow = strtolower( $t );
-					if ( ! isset( $tokens['tags'][ $tLow ] ) ) {
-						$tagsOk = false;
-						break;
-					}
-				}
-				if ( $tagsOk ) {
-					return true;
-				}
-			} else {
-				// Universal or attribute-only selector: keep safe.
-				return true;
 			}
 		}
 
@@ -501,31 +574,175 @@ final class CssSplitter {
 	/**
 	 * Extract normalized key tokens representing the target subject of each
 	 * selector for cascade collision detection.
+	 * Unwraps `:where(...)` / `:is(...)` anywhere in a selector (e.g. `.rtl :where(.card)`)
+	 * and decomposes compound subjects (`div.card.featured` -> `.card`, `.featured`) so
+	 * colliding rules never split across Critical and Deferred buckets.
 	 *
 	 * @return array<int,string>
 	 */
 	private static function extractCollisionKeys( string $prelude ): array {
 		$keys = array();
-		foreach ( self::splitSelectorList( $prelude ) as $sel ) {
-			$sel = trim( $sel );
-			if ( '' === $sel ) {
+		foreach ( self::splitSelectorList( $prelude ) as $rawSel ) {
+			$trimmedSel = trim( $rawSel );
+			if ( '' === $trimmedSel ) {
 				continue;
 			}
-			// Strip attributes and (nested) functional pseudo-classes BEFORE splitting combinators
-			// so `.card:is(.a > .b)` resolves its subject to `.card` rather than `.b)`.
-			$clean = trim( self::stripAttributesAndPseudos( $sel ), " \t\r\n>+~" );
-			if ( '' === $clean ) {
-				continue;
-			}
-			// Take the rightmost compound selector (subject).
-			$parts = preg_split( '/[\s>+~]+/', $clean );
-			$subj  = is_array( $parts ) && ! empty( $parts ) ? end( $parts ) : $clean;
-			$subj  = strtolower( trim( (string) $subj ) );
-			if ( '' !== $subj ) {
-				$keys[] = $subj;
+			foreach ( self::expandFunctionalSelectorLists( $trimmedSel ) as $sel ) {
+				$sel = trim( $sel );
+				if ( '' === $sel ) {
+					continue;
+				}
+				// Strip attributes and remaining functional pseudo-classes (:not, :has, :nth-child)
+				// BEFORE splitting combinators so `.card:has(> .img)` resolves its subject to `.card`.
+				$clean = trim( self::stripAttributesAndPseudos( $sel ), " \t\r\n>+~" );
+				if ( '' === $clean ) {
+					continue;
+				}
+				// Take the rightmost compound selector (subject).
+				$parts = preg_split( '/[\s>+~]+/', $clean );
+				$subj  = is_array( $parts ) && ! empty( $parts ) ? (string) end( $parts ) : $clean;
+				$subj  = trim( $subj );
+				if ( '' === $subj || '*' === $subj ) {
+					continue;
+				}
+
+				$addedExplicit = false;
+				if ( preg_match_all( '/(?<!\\\\)#((?:\\\\[0-9a-fA-F]{1,6}[ \t\r\n\f]?|\\\\.|[a-zA-Z0-9_-])+)/', $subj, $idM ) ) {
+					foreach ( $idM[1] as $id ) {
+						$k = '#' . strtolower( self::unescapeCssIdent( $id ) );
+						$keys[ $k ]    = true;
+						$addedExplicit = true;
+					}
+				}
+				if ( preg_match_all( '/(?<!\\\\)\.((?:\\\\[0-9a-fA-F]{1,6}[ \t\r\n\f]?|\\\\.|[a-zA-Z0-9_-])+)/', $subj, $clM ) ) {
+					foreach ( $clM[1] as $cls ) {
+						$k = '.' . strtolower( self::unescapeCssIdent( $cls ) );
+						$keys[ $k ]    = true;
+						$addedExplicit = true;
+					}
+				}
+				if ( ! $addedExplicit ) {
+					$keys[ strtolower( $subj ) ] = true;
+				}
 			}
 		}
-		return $keys;
+		return array_keys( $keys );
+	}
+
+	/**
+	 * Bounded expansion of CSS `:where(...)` and `:is(...)` selector-list pseudo-classes
+	 * anywhere inside a single selector (e.g. `.rtl :where(.card, .box)` -> `[".rtl .card", ".rtl .box"]`).
+	 * Respects quotes, backslash escapes, and nested parentheses.
+	 *
+	 * @return array<int,string>
+	 */
+	private static function expandFunctionalSelectorLists( string $sel, int $depth = 0 ): array {
+		if ( $depth >= 4 || ( false === stripos( $sel, ':where(' ) && false === stripos( $sel, ':is(' ) ) ) {
+			return array( $sel );
+		}
+
+		$len      = strlen( $sel );
+		$quote    = '';
+		$bDepth   = 0;
+		$matchPos = -1;
+		$openPos  = -1;
+
+		for ( $i = 0; $i < $len; $i++ ) {
+			$c = $sel[ $i ];
+			if ( '\\' === $c && $i + 1 < $len ) {
+				$i++;
+				continue;
+			}
+			if ( '' !== $quote ) {
+				if ( $c === $quote ) {
+					$quote = '';
+				}
+				continue;
+			}
+			if ( '"' === $c || "'" === $c ) {
+				$quote = $c;
+				continue;
+			}
+			if ( '[' === $c ) {
+				$bDepth++;
+				continue;
+			}
+			if ( ']' === $c && $bDepth > 0 ) {
+				$bDepth--;
+				continue;
+			}
+			if ( 0 === $bDepth && ':' === $c ) {
+				if ( $i + 7 <= $len && 0 === substr_compare( $sel, ':where(', $i, 7, true ) ) {
+					$matchPos = $i;
+					$openPos  = $i + 6;
+					break;
+				}
+				if ( $i + 4 <= $len && 0 === substr_compare( $sel, ':is(', $i, 4, true ) ) {
+					$matchPos = $i;
+					$openPos  = $i + 3;
+					break;
+				}
+			}
+		}
+
+		if ( $matchPos < 0 || $openPos < 0 ) {
+			return array( $sel );
+		}
+
+		// Find matching ')' for the opening '(' at $openPos.
+		$pDepth   = 1;
+		$pQuote   = '';
+		$closePos = -1;
+		for ( $j = $openPos + 1; $j < $len; $j++ ) {
+			$pc = $sel[ $j ];
+			if ( '\\' === $pc && $j + 1 < $len ) {
+				$j++;
+				continue;
+			}
+			if ( '' !== $pQuote ) {
+				if ( $pc === $pQuote ) {
+					$pQuote = '';
+				}
+				continue;
+			}
+			if ( '"' === $pc || "'" === $pc ) {
+				$pQuote = $pc;
+			} elseif ( '(' === $pc ) {
+				$pDepth++;
+			} elseif ( ')' === $pc ) {
+				$pDepth--;
+				if ( 0 === $pDepth ) {
+					$closePos = $j;
+					break;
+				}
+			}
+		}
+
+		if ( $closePos < 0 ) {
+			return array( $sel );
+		}
+
+		$prefix   = substr( $sel, 0, $matchPos );
+		$inner    = substr( $sel, $openPos + 1, $closePos - $openPos - 1 );
+		$suffix   = substr( $sel, $closePos + 1 );
+		$branches = self::splitSelectorList( $inner );
+		$expanded = array();
+
+		foreach ( $branches as $branch ) {
+			$branch = trim( $branch );
+			if ( '' === $branch ) {
+				continue;
+			}
+			$candidate = $prefix . $branch . $suffix;
+			foreach ( self::expandFunctionalSelectorLists( $candidate, $depth + 1 ) as $sub ) {
+				$expanded[] = $sub;
+				if ( count( $expanded ) >= 32 ) {
+					return $expanded;
+				}
+			}
+		}
+
+		return ! empty( $expanded ) ? $expanded : array( $sel );
 	}
 
 	/**

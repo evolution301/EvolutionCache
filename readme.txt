@@ -4,7 +4,7 @@ Tags: performance, cache, pagespeed, brotli, lcp, core-web-vitals
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.1.8
+Stable tag: 2.1.9
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -32,6 +32,13 @@ EvolutionCache v2.1 面向全生态 WordPress 网站（Elementor / Hello Element
 2. 无需额外配置即可生效；后台左侧菜单 "EvolutionCache" 可查看状态、获取 AI 接管密钥或展开高级设置。
 
 == Changelog ==
+
+= 2.1.9 =
+* 修复 `Opt\Js` 延迟运行时全局重派 `DOMContentLoaded`/`load`/`pageshow` 导致已执行非延迟脚本二次初始化（菜单/灯箱/折叠双绑失效）的问题：改为仅对本次延迟执行阶段新注册的回调定向触发（含 `DOMContentLoaded` 内链式注册的 `load` 与标准 `PageTransitionEvent`）；同步保留 `integrity`/`referrerpolicy`/CSP `nonce`、防脱离节点卡顿，并对已 `defer` 或内联活态的语言切换/菜单/弹窗跳过捕获阻塞；新增 `script_loader_tag` 原始句柄识别（WP Hide 混淆 `trp-frontend-language-switcher`/导航/灯箱脚本仍自动 `defer` 并彻底剥离内部标记）、多内联脚本传递依赖闭包（被保留内联脚本调用的同页零依赖 helper 函数自动联动保留），以及 `scrollY > 40` 被动滚动唤醒与 `<=12KB` 纯 DOM 交互渲染器原地保留
+* 修复 `Opt\Images` + `Opt\Css` `<picture class="ec-pic">` 包装层与延迟样式隐患：跳过 `<header>`/`<nav>`、Logo 与动态换图目标并新增 `ec-pic-rt` 运行时自卸 `<source>` 守卫；提升样式为 `picture:where(.ec-pic)` 抵抗全局 CSS Reset；修复 `width="100%"` / `1em` 非像素宽高误改；补全 `> img.cls:first-child`、`> img:first-child + .cap`、`:has(> img:first-child)`、`:has(> img + .cap)` 扩展；为 `media="print"` 延迟样式增加 CSP 友好 `data-ec-media` + `ec-css-rt` 兜底激活
+* 修复 `Opt\CssSplitter` RTL/LTR 级联倒挂：实现跨顶层规则与 `@media`/`@supports`/`@container` 的双向碰撞键不动点闭包，支持任意位置 `:where()`/`:is()` 展开与复合选择器（`div.card`/`.card.featured`）拆解
+* 优化 `Opt\ImageQueue` + `CacheStore` 大媒体库扩展性：图片变体自动按 256 桶 `assets/img/{hh}/` 分片（附 `index.php` 防目录列举并兼容旧平铺文件）、按规范本地路径统一哈希消除多 URL/别名重复转码、扫描前校验磁盘已存在变体并扩容 `done` 索引与 6h 扫描间隔彻底消除无限重入队循环
+* 修复 `Plugin::upgrade()` + `Admin::onSettingsUpdated()` 升级/保存老配置误触发全站清缓存、多语种 `/ar/checkout/` 与 `/es/cart/` 自动继承默认排除规则、`ServerBridge` 在非 LiteSpeed 主机残留孤立 `.ls-purge-pending`、`Opt\Embeds` 百分比宽 iframe 错误 `aspect-ratio`、`Opt\Sections` 保护 `<video>`/`<iframe>`/`overflow:visible`/交互轮播网格，以及 `CacheRules` 放过密码保护文章会话
 
 = 2.1.8 =
 * 原生兼容 WordPress 生态标准脚本免延迟属性（`data-no-optimize="1"`、`data-no-delay="1"`、`data-cfasync="false"`、`data-no-defer`），画廊/展厅/电商插件无需手写排除规则即可自动保留 `defer`

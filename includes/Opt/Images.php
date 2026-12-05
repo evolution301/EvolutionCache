@@ -118,21 +118,21 @@ final class Images {
 			$localPath = ( '' !== $src && ! $isData ) ? CacheStore::urlToPath( $src ) : null;
 			$dims      = ( null !== $localPath ) ? ImageQueue::getDimensions( $localPath ) : null;
 
-			// 3b. Inject missing width / height pairs (CLS=0 lockdown).
+			// 3b. Inject missing width / height pairs (CLS=0 lockdown), never corrupting non-pixel values like width="100%" or "auto".
 			if ( $imgDimensions && ! $isTrack ) {
-				$curW = isset( $parsed['attrs']['width']['value'] ) ? (int) $parsed['attrs']['width']['value'] : 0;
-				$curH = isset( $parsed['attrs']['height']['value'] ) ? (int) $parsed['attrs']['height']['value'] : 0;
+				$curW = self::parsePixelDim( $parsed, 'width' );
+				$curH = self::parsePixelDim( $parsed, 'height' );
 
-				if ( $curW <= 0 || $curH <= 0 ) {
+				if ( $curW >= 0 && $curH >= 0 && ( 0 === $curW || 0 === $curH ) ) {
 					$useDims = $dims;
 					// Fallback for TranslatePress flags hidden behind custom plugin URL paths (Red-Team P1 #7).
 					if ( null === $useDims && self::isTrpFlag( $parsed, $src ) ) {
 						$useDims = array( 'w' => 18, 'h' => 12 );
 					}
 					if ( null !== $useDims && $useDims['w'] > 0 && $useDims['h'] > 0 ) {
-						if ( $curW > 0 && $curH <= 0 ) {
+						if ( $curW > 0 && 0 === $curH ) {
 							$curH = max( 1, (int) round( $curW * ( $useDims['h'] / $useDims['w'] ) ) );
-						} elseif ( $curH > 0 && $curW <= 0 ) {
+						} elseif ( $curH > 0 && 0 === $curW ) {
 							$curW = max( 1, (int) round( $curH * ( $useDims['w'] / $useDims['h'] ) ) );
 						} else {
 							$curW = $useDims['w'];
@@ -153,9 +153,11 @@ final class Images {
 			}
 
 			// 3d. Async multi-breakpoint AVIF/WebP lookup (O(1) file_exists, NEVER blocks TTFB).
+			// Skip lookup/enqueue entirely for already-wrapped <picture>, <header>/<nav>, fragile containers, and explicit opt-outs.
 			$pictureWrapAvif = '';
 			$pictureWrapWebp = '';
-			if ( $imgAvifWebp && null !== $localPath && null !== $dims && ! $isTrack && ! $isData ) {
+			$skipPicture     = $inPic || $inHead || ! empty( $info['skip_picture'] ) || self::hasPictureOptOut( $parsed );
+			if ( $imgAvifWebp && ! $skipPicture && null !== $localPath && null !== $dims && ! $isTrack && ! $isData ) {
 				$ext = strtolower( (string) pathinfo( $localPath, PATHINFO_EXTENSION ) );
 				if ( in_array( $ext, array( 'jpg', 'jpeg', 'png', 'webp' ), true ) ) {
 					$variants = ImageQueue::lookupVariants( $src, $localPath, $dims['w'], $imgResize );
@@ -167,10 +169,9 @@ final class Images {
 						? (string) $parsed['attrs']['sizes']['value']
 						: '(max-width: 768px) 100vw, ' . min( $dims['w'], 1200 ) . 'px';
 
-					// Wrap in <picture style="display:contents"> whenever AVIF OR WebP variants exist
+					// Wrap in <picture class="ec-pic"> whenever AVIF OR WebP variants exist
 					// so WebP-only servers serve WebP even when WP core already populated <img srcset>.
-					$skipPicture = ! empty( $info['skip_picture'] ) || self::hasPictureOptOut( $parsed );
-					if ( ! $inPic && ! $skipPicture && ( ! empty( $variants['avif'] ) || ! empty( $variants['webp'] ) ) ) {
+					if ( ! empty( $variants['avif'] ) || ! empty( $variants['webp'] ) ) {
 						if ( ! empty( $variants['avif'] ) ) {
 							$pictureWrapAvif = self::formatSrcset( $variants['avif'] );
 						}
@@ -341,12 +342,25 @@ final class Images {
 		$html         = substr( $html, 0, $bodyStart ) . $restoredBody . substr( $html, $bodyEnd );
 
 		if ( $wrappedPicCount > 0 && false === strpos( $html, 'id="ec-pic-css"' ) ) {
-			$picStyle = '<style id="ec-pic-css">:where(picture.ec-pic){display:contents}</style>';
+			// picture:where(.ec-pic) has specificity (0,0,1) — beats earlier global CSS resets like `picture{display:block}`
+			// while still yielding to every contextual author rule (`.card picture` (0,1,1), `figure picture` (0,0,2), etc.).
+			$picStyle = '<style id="ec-pic-css">:where(picture.ec-pic){display:contents}picture:where(.ec-pic){display:contents}</style>';
 			$headSpan = SafeScanner::findElementSpan( $html, 'head' );
 			if ( null !== $headSpan ) {
 				$html = substr( $html, 0, $headSpan[2] ) . $picStyle . substr( $html, $headSpan[2] );
 			} else {
 				$html = substr( $html, 0, $bodyStart ) . $picStyle . substr( $html, $bodyStart );
+			}
+		}
+
+		// Fail-safe runtime guard: if any theme/plugin JS dynamically swaps img.src or img.srcset
+		// inside a generated <picture class="ec-pic">, drop stale <source> siblings immediately
+		// so dynamic hover previews, WooCommerce variations, and color swatches never freeze.
+		if ( $wrappedPicCount > 0 && false === strpos( $html, 'id="ec-pic-rt"' ) ) {
+			$picRt   = '<script id="ec-pic-rt" data-ec-keep>!function(){if(!window.MutationObserver)return;var ps=document.querySelectorAll("picture.ec-pic");if(!ps.length)return;var mo=new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){var m=ms[i],t=m.target,p=t&&t.parentNode;if(m.oldValue===t.getAttribute(m.attributeName))continue;if(p&&p.classList&&p.classList.contains("ec-pic")){var ss=p.querySelectorAll("source");for(var j=0;j<ss.length;j++)ss[j].remove()}}});for(var k=0;k<ps.length;k++){var im=ps[k].querySelector("img");if(im)mo.observe(im,{attributes:!0,attributeOldValue:!0,attributeFilter:["src","srcset"]})}}();</script>';
+			$endSpan = SafeScanner::findElementSpan( $html, 'body' );
+			if ( null !== $endSpan ) {
+				$html = substr( $html, 0, $endSpan[2] ) . $picRt . substr( $html, $endSpan[2] );
 			}
 		}
 
@@ -618,8 +632,14 @@ final class Images {
 				continue;
 			}
 
-			$w = isset( $parsed['attrs']['width']['value'] ) ? (int) $parsed['attrs']['width']['value'] : 0;
-			$h = isset( $parsed['attrs']['height']['value'] ) ? (int) $parsed['attrs']['height']['value'] : 0;
+			$w = self::parsePixelDim( $parsed, 'width' );
+			$h = self::parsePixelDim( $parsed, 'height' );
+			if ( $w < 0 ) {
+				$w = 0;
+			}
+			if ( $h < 0 ) {
+				$h = 0;
+			}
 
 			if ( ( $w <= 0 || $h <= 0 ) && $probeDims ) {
 				$local = CacheStore::urlToPath( $src );
@@ -821,11 +841,33 @@ final class Images {
 		return (string) end( $webpMap );
 	}
 
+	/**
+	 * Parse an HTML width/height attribute strictly as pixel integer:
+	 *  - 0  => absent or empty
+	 *  - >0 => pure numeric / px value
+	 *  - -1 => explicit non-pixel CSS unit (e.g. "100%", "auto", "50vw", "1em")
+	 */
+	private static function parsePixelDim( array $parsed, string $attr ): int {
+		if ( ! isset( $parsed['attrs'][ $attr ]['value'] ) ) {
+			return 0;
+		}
+		$raw = trim( (string) $parsed['attrs'][ $attr ]['value'] );
+		if ( '' === $raw ) {
+			return 0;
+		}
+		if ( 1 === preg_match( '/^(\d+(?:\.\d+)?)\s*(?:px)?$/i', $raw, $m ) ) {
+			return (int) round( (float) $m[1] );
+		}
+		return -1;
+	}
+
 	private static function isTrackingOrHidden( array $parsed, string $src ): bool {
-		if ( isset( $parsed['attrs']['width']['value'] ) && '' !== $parsed['attrs']['width']['value'] && (int) $parsed['attrs']['width']['value'] <= 2 ) {
+		$pw = self::parsePixelDim( $parsed, 'width' );
+		if ( $pw > 0 && $pw <= 2 ) {
 			return true;
 		}
-		if ( isset( $parsed['attrs']['height']['value'] ) && '' !== $parsed['attrs']['height']['value'] && (int) $parsed['attrs']['height']['value'] <= 2 ) {
+		$ph = self::parsePixelDim( $parsed, 'height' );
+		if ( $ph > 0 && $ph <= 2 ) {
 			return true;
 		}
 		if ( isset( $parsed['attrs']['style']['value'] ) && preg_match( '/display\s*:\s*none/i', (string) $parsed['attrs']['style']['value'] ) ) {
@@ -847,8 +889,10 @@ final class Images {
 		if ( preg_match( self::NON_LCP_PATTERN, $cls . ' ' . $src ) ) {
 			return true;
 		}
-		$w = isset( $parsed['attrs']['width']['value'] ) ? (int) $parsed['attrs']['width']['value'] : ( null !== $dims ? $dims['w'] : 0 );
-		$h = isset( $parsed['attrs']['height']['value'] ) ? (int) $parsed['attrs']['height']['value'] : ( null !== $dims ? $dims['h'] : 0 );
+		$pw = self::parsePixelDim( $parsed, 'width' );
+		$ph = self::parsePixelDim( $parsed, 'height' );
+		$w  = $pw > 0 ? $pw : ( null !== $dims ? $dims['w'] : 0 );
+		$h  = $ph > 0 ? $ph : ( null !== $dims ? $dims['h'] : 0 );
 		return $w > 0 && $h > 0 && $w <= 64 && $h <= 64;
 	}
 
@@ -906,16 +950,20 @@ final class Images {
 
 	private static function isFragilePicContainerOpenTag( string $openTag ): bool {
 		if ( false === stripos( $openTag, 'wp-block-' )
-			&& false === stripos( $openTag, 'woocommerce-product-gallery__image' )
+			&& false === stripos( $openTag, 'woocommerce-product-gallery' )
 			&& false === stripos( $openTag, 'swiper-slide' )
 			&& false === stripos( $openTag, 'slick-slide' )
 			&& false === stripos( $openTag, 'owl-item' )
 			&& false === stripos( $openTag, 'splide__slide' )
+			&& false === stripos( $openTag, 'mega-menu' )
+			&& false === stripos( $openTag, 'megamenu' )
+			&& false === stripos( $openTag, 'dropdown-menu' )
+			&& false === stripos( $openTag, 'sub-menu' )
 		) {
 			return false;
 		}
 		$cls = (string) SafeScanner::getAttr( $openTag, 'class' );
-		return '' !== $cls && 1 === preg_match( '/(?:^|\s)(?:wp-block-cover|wp-block-media-text__media|woocommerce-product-gallery__image|swiper-slide|slick-slide|owl-item|splide__slide)(?:\s|$)/i', $cls );
+		return '' !== $cls && 1 === preg_match( '/(?:^|\s)(?:wp-block-cover|wp-block-media-text__media|woocommerce-product-gallery(?:__image)?|swiper-slide|slick-slide|owl-item|splide__slide|mega-?menu|dropdown-menu|sub-menu)(?:\s|$)/i', $cls );
 	}
 
 	private static function isImgAriaHidden( array $parsed ): bool {
@@ -935,10 +983,23 @@ final class Images {
 		if ( isset( $parsed['attrs']['data-ec-no-picture'] )
 			|| isset( $parsed['attrs']['data-ec-keep'] )
 			|| isset( $parsed['attrs']['data-feathercache-keep'] )
+			|| isset( $parsed['attrs']['data-no-optimize'] )
+			|| isset( $parsed['attrs']['data-large_image'] )
+			|| isset( $parsed['attrs']['data-zoom-image'] )
+			|| isset( $parsed['attrs']['data-hover-src'] )
+			|| isset( $parsed['attrs']['data-swap-src'] )
 		) {
 			return true;
 		}
+		$id = (string) ( $parsed['attrs']['id']['value'] ?? '' );
+		if ( '' !== $id && 1 === preg_match( '/(?:preview|swap|zoom|lightbox|variation|swatch)/i', $id ) ) {
+			return true;
+		}
 		$cls = (string) ( $parsed['attrs']['class']['value'] ?? '' );
-		return '' !== $cls && false !== stripos( $cls, 'wp-block-cover__image-background' );
+		if ( '' !== $cls && ( false !== stripos( $cls, 'wp-block-cover__image-background' )
+			|| 1 === preg_match( '/(?:^|\s)(?:site-logo|custom-logo|header-logo|navbar-brand|brand-logo|trp-flag-image|preview-img|js-preview|swatch-img|variation-img)(?:\s|$)/i', $cls ) ) ) {
+			return true;
+		}
+		return false;
 	}
 }

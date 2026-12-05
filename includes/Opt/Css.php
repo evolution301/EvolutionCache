@@ -100,9 +100,10 @@ final class Css {
 			$head->appendCriticalCss( $presetOut );
 		}
 
-		$budgetLeft    = CssSplitter::DEFAULT_BUDGET - strlen( $presetCritical );
-		$seenFontFaces = array();
-		$seenKeyframes = array();
+		$budgetLeft        = CssSplitter::DEFAULT_BUDGET - strlen( $presetCritical );
+		$seenFontFaces     = array();
+		$seenKeyframes     = array();
+		$deferredLinkCount = 0;
 
 		// 2. Process <link rel="stylesheet"> tags inside <head> ONLY (never inside comments/<noscript>/<script>).
 		$headSpan = SafeScanner::findElementSpan( $html, 'head' );
@@ -124,7 +125,8 @@ final class Css {
 					$hasExternalCritical,
 					&$budgetLeft,
 					&$seenFontFaces,
-					&$seenKeyframes
+					&$seenKeyframes,
+					&$deferredLinkCount
 				) {
 					return self::processLinkTag(
 						$openTag,
@@ -140,13 +142,22 @@ final class Css {
 						$hasExternalCritical,
 						$budgetLeft,
 						$seenFontFaces,
-						$seenKeyframes
+						$seenKeyframes,
+						$deferredLinkCount
 					);
 				},
 				array( 'script', 'style', 'noscript', 'template', 'textarea', 'pre', 'svg' )
 			);
 
 			$html = substr( $html, 0, $headSpan[1] ) . $headInner . substr( $html, $headSpan[2] );
+		}
+
+		// Emit compact CSP & cache-race resilient watcher for deferred media="print" stylesheets
+		// so links activate reliably even if script-src-attr blocks inline onload="" or cached CSS finishes early.
+		if ( $deferredLinkCount > 0 && false === strpos( $html, 'id="ec-css-rt"' ) ) {
+			$head->addTailSnippet(
+				'<script id="ec-css-rt" data-ec-keep>!function(){var ls=document.querySelectorAll("link[data-ec-media]");function ap(l){var m=l.getAttribute("data-ec-media");if(m&&l.media!==m)l.media=m;l.removeAttribute("data-ec-media")}for(var i=0;i<ls.length;i++)(function(l){if(l.sheet)ap(l);else{l.addEventListener("load",function(){ap(l)},{once:!0});l.addEventListener("error",function(){ap(l)},{once:!0})}})(ls[i]);window.addEventListener("load",function(){var r=document.querySelectorAll("link[data-ec-media]");for(var j=0;j<r.length;j++)ap(r[j])},{once:!0})}();</script>'
+			);
 		}
 
 		// 3. IN-PLACE governance of AI-built inline <style> blocks across <head> AND <body>.
@@ -230,7 +241,8 @@ final class Css {
 		bool $hasExternalCritical,
 		int &$budgetLeft,
 		array &$seenFontFaces,
-		array &$seenKeyframes
+		array &$seenKeyframes,
+		int &$deferredLinkCount
 	): string {
 		$parsed = SafeScanner::parseOpenTag( $tag );
 		if ( 'link' !== $parsed['tag'] ) {
@@ -344,12 +356,12 @@ final class Css {
 
 			// Case 1: Google Fonts stylesheet — always safe to low-priority defer (fallback fonts paint immediately).
 			if ( $isGoogleFonts ) {
-				return self::buildLowPriorityDeferredLink( $parsed, $href, $targetMedia );
+				return self::buildLowPriorityDeferredLink( $parsed, $href, $targetMedia, $deferredLinkCount );
 			}
 
 			// Case 2: Mode B pushed Critical CSS or admin manual Critical CSS covers the page.
 			if ( $hasExternalCritical ) {
-				return self::buildLowPriorityDeferredLink( $parsed, $materializeFull(), $targetMedia );
+				return self::buildLowPriorityDeferredLink( $parsed, $materializeFull(), $targetMedia, $deferredLinkCount );
 			}
 
 			// Case 3: Automatic lightweight Critical/Non-Critical split on local stylesheets.
@@ -417,14 +429,14 @@ final class Css {
 							if ( null !== $ncUrl ) {
 								// Emit Critical <style> IN-PLACE right before its deferred non-critical <link>
 								// so cascade order against ALL earlier/later <head> & <body> <style> is mathematically invariant!
-								return $critTag . self::buildLowPriorityDeferredLink( $parsed, $ncUrl, $targetMedia );
+								return $critTag . self::buildLowPriorityDeferredLink( $parsed, $ncUrl, $targetMedia, $deferredLinkCount );
 							}
 						}
 					} elseif ( '' === trim( $nonCritChunk ) ) {
 						return ''; // 100% pruned empty core bloat stylesheet.
 					} elseif ( $isCoreBloat || ! self::isCriticalLayoutStylesheet( $hrefLower, $id ) ) {
 						// Zero critical rules matched ATF (e.g. core bloat, icon fonts, carousel/popup/footer plugin CSS) -> safe to defer!
-						return self::buildLowPriorityDeferredLink( $parsed, $materializeFull(), $targetMedia );
+						return self::buildLowPriorityDeferredLink( $parsed, $materializeFull(), $targetMedia, $deferredLinkCount );
 					}
 					// Fail open: keep Elementor post-*.css / theme / layout stylesheets synchronous when critChunk === '' to prevent FOUC.
 				}
@@ -449,23 +461,25 @@ final class Css {
 	 * plus <noscript> fallback. Never uses rel="preload" as="style" so it never
 	 * competes with the LCP hero image on Slow 4G.
 	 */
-	private static function buildLowPriorityDeferredLink( array $parsed, string $href, string $targetMedia ): string {
+	private static function buildLowPriorityDeferredLink( array $parsed, string $href, string $targetMedia, int &$deferredLinkCount ): string {
 		$targetMediaJs = str_replace( array( '\\', "'" ), array( '\\\\', "\\'" ), $targetMedia );
 
 		$deferredAttrs = $parsed;
 		$deferredAttrs['attrs']['rel']   = array( 'name' => 'rel', 'value' => 'stylesheet' );
 		$deferredAttrs['attrs']['href']  = array( 'name' => 'href', 'value' => $href );
 		$deferredAttrs['attrs']['media'] = array( 'name' => 'media', 'value' => 'print' );
+		$deferredAttrs['attrs']['data-ec-media'] = array( 'name' => 'data-ec-media', 'value' => $targetMedia );
 		$deferredAttrs['attrs']['onload'] = array(
 			'name'  => 'onload',
 			'value' => "this.onload=null;this.media='" . $targetMediaJs . "'",
 		);
 		$deferredAttrs['attrs']['fetchpriority'] = array( 'name' => 'fetchpriority', 'value' => 'low' );
+		$deferredLinkCount++;
 
 		$fallbackAttrs = $parsed;
 		$fallbackAttrs['attrs']['rel']  = array( 'name' => 'rel', 'value' => 'stylesheet' );
 		$fallbackAttrs['attrs']['href'] = array( 'name' => 'href', 'value' => $href );
-		unset( $fallbackAttrs['attrs']['id'], $fallbackAttrs['attrs']['onload'], $fallbackAttrs['attrs']['fetchpriority'] );
+		unset( $fallbackAttrs['attrs']['id'], $fallbackAttrs['attrs']['onload'], $fallbackAttrs['attrs']['fetchpriority'], $fallbackAttrs['attrs']['data-ec-media'] );
 		if ( 'all' === strtolower( $targetMedia ) ) {
 			unset( $fallbackAttrs['attrs']['media'] );
 		} else {
@@ -659,12 +673,19 @@ final class Css {
 			return null;
 		}
 
-		$len          = strlen( $sel );
-		$depth        = 0;
-		$quote        = '';
-		$matchPos     = -1;
-		$matchEnd     = -1;
-		$hadSpace     = false;
+		$leadWs = '';
+		$rawLen = strlen( $rawSel );
+		$wsIdx  = 0;
+		while ( $wsIdx < $rawLen && ( ' ' === $rawSel[ $wsIdx ] || "\t" === $rawSel[ $wsIdx ] || "\n" === $rawSel[ $wsIdx ] || "\r" === $rawSel[ $wsIdx ] ) ) {
+			$leadWs .= $rawSel[ $wsIdx ];
+			$wsIdx++;
+		}
+
+		$len       = strlen( $sel );
+		$depth     = 0;
+		$quote     = '';
+		$topMatch  = null;
+		$hasMatch  = null;
 
 		for ( $i = 0; $i < $len; $i++ ) {
 			$c = $sel[ $i ];
@@ -700,42 +721,108 @@ final class Css {
 			}
 
 			if ( '>' === $c && 0 === $depth ) {
-				$j = $i + 1;
-				while ( $j < $len && ( ' ' === $sel[ $j ] || "\t" === $sel[ $j ] || "\n" === $sel[ $j ] || "\r" === $sel[ $j ] ) ) {
-					$j++;
+				$cand = self::matchDirectImgOccurrence( $sel, $i, $len, false );
+				if ( null !== $cand ) {
+					$topMatch = $cand;
 				}
-				if ( $j + 3 <= $len && 0 === substr_compare( $sel, 'img', $j, 3, true ) ) {
-					$afterIdx = $j + 3;
-					if ( $afterIdx === $len || false !== strpos( " \t\n\r.:#[,", $sel[ $afterIdx ] ) ) {
-						// Verify no structural pseudo-class or trailing sibling combinator follows this img compound.
-						$tail = substr( $sel, $afterIdx );
-						if ( 1 === preg_match( '/^[^\s>+~]*:(?:first|last|only|nth)-(?:child|of-type)\b/i', $tail ) ) {
-							continue;
-						}
-						if ( 1 === preg_match( '/^[^\s>+~]*\s*[+~]/', $tail ) ) {
-							continue;
-						}
-						$matchPos = $i;
-						$matchEnd = $j;
-						$hadSpace = ( $i > 0 && ( ' ' === $sel[ $i - 1 ] || "\t" === $sel[ $i - 1 ] ) ) || ( $j > $i + 1 );
+			} elseif ( '>' === $c && 1 === $depth && null === $hasMatch ) {
+				$before = substr( $sel, 0, $i );
+				if ( 1 === preg_match( '/:has\([^)]*$/i', $before ) ) {
+					$cand = self::matchDirectImgOccurrence( $sel, $i, $len, true );
+					if ( null !== $cand ) {
+						$hasMatch = $cand;
 					}
 				}
 			}
 		}
 
-		if ( $matchPos < 0 ) {
+		$chosen = null !== $topMatch ? $topMatch : $hasMatch;
+		if ( null === $chosen ) {
 			return null;
 		}
 
-		$leadWs    = '';
-		$rawLen    = strlen( $rawSel );
-		$wsIdx     = 0;
-		while ( $wsIdx < $rawLen && ( ' ' === $rawSel[ $wsIdx ] || "\t" === $rawSel[ $wsIdx ] || "\n" === $rawSel[ $wsIdx ] || "\r" === $rawSel[ $wsIdx ] ) ) {
-			$leadWs .= $rawSel[ $wsIdx ];
-			$wsIdx++;
+		return $leadWs . substr( $sel, 0, $chosen['start'] ) . $chosen['replacement'] . substr( $sel, $chosen['end'] );
+	}
+
+	/**
+	 * Classify a single `> img...` occurrence (either top-level or inside `:has(...)`)
+	 * and compute its exact layout-preserving `<picture>` replacement.
+	 *
+	 * @return array{start:int,end:int,replacement:string}|null
+	 */
+	private static function matchDirectImgOccurrence( string $sel, int $gtPos, int $len, bool $inHas ): ?array {
+		$j = $gtPos + 1;
+		while ( $j < $len && ( ' ' === $sel[ $j ] || "\t" === $sel[ $j ] || "\n" === $sel[ $j ] || "\r" === $sel[ $j ] ) ) {
+			$j++;
 		}
-		$insert = $hadSpace ? '> picture > ' : '>picture>';
-		return $leadWs . substr( $sel, 0, $matchPos ) . $insert . substr( $sel, $matchEnd );
+		if ( $j + 3 > $len || 0 !== substr_compare( $sel, 'img', $j, 3, true ) ) {
+			return null;
+		}
+		$afterIdx = $j + 3;
+		$delim    = $inHas ? " \t\n\r.:#[,+~)" : " \t\n\r.:#[,+~";
+		if ( $afterIdx < $len && false === strpos( $delim, $sel[ $afterIdx ] ) ) {
+			return null;
+		}
+
+		$tail = substr( $sel, $afterIdx );
+		$sp   = $inHas
+			? ( $j > $gtPos + 1 )
+			: ( ( $gtPos > 0 && ( ' ' === $sel[ $gtPos - 1 ] || "\t" === $sel[ $gtPos - 1 ] ) ) || ( $j > $gtPos + 1 ) );
+
+		// Case 1: `> img + .cap` / `> img ~ .cap` -> `> picture + .cap` (never `> picture > img + .cap`).
+		if ( 1 === preg_match( '/^\s*[+~]/', $tail ) ) {
+			return array(
+				'start'       => $gtPos,
+				'end'         => $afterIdx,
+				'replacement' => $sp ? '> picture' : '>picture',
+			);
+		}
+
+		// Case 2: `> img:first-child + .cap` (unqualified img + positional `-child` pseudo + sibling combinator)
+		// -> `> picture:first-child + .cap`.
+		if ( 1 === preg_match( '/^(:(?:first|last|only|nth|nth-last)-child(?:\([^)]*\))?)(\s*[+~])/i', $tail, $pm ) ) {
+			return array(
+				'start'       => $gtPos,
+				'end'         => $afterIdx + strlen( $pm[1] ),
+				'replacement' => ( $sp ? '> picture' : '>picture' ) . $pm[1],
+			);
+		}
+
+		// Qualified `img.foo + .cap` cannot safely drop `.foo` onto `<picture>`; skip.
+		if ( 1 === preg_match( '/^[^\s>+~)]*\s*[+~]/', $tail ) ) {
+			return null;
+		}
+
+		// `*-of-type` structural pseudos cannot map cleanly onto `<picture>`; skip.
+		if ( 1 === preg_match( '/^[^\s>+~)]*:(?:first|last|only|nth|nth-last)-of-type\b/i', $tail ) ) {
+			return null;
+		}
+
+		// Case 3: `> img[:qualifiers]:first-child` (or `:last-child` / `:only-child` / `:nth-child(...)` / `:nth-last-child(...)`)
+		// -> move positional `-child` pseudo onto `<picture>`, preserving qualifiers on `img`:
+		//    `.card > img.thumb:first-child` -> `.card > picture:first-child > img.thumb`.
+		if ( 1 === preg_match( '/^((?:\.[a-zA-Z0-9_-]+|#[a-zA-Z0-9_-]+|\[[^\]]*\])*)(:(?:first|last|only|nth|nth-last)-child(?:\([^)]*\))?)/i', $tail, $pm ) ) {
+			$quals  = $pm[1];
+			$pseudo = $pm[2];
+			$insert = $sp ? ( '> picture' . $pseudo . ' > ' ) : ( '>picture' . $pseudo . '>' );
+			return array(
+				'start'       => $gtPos,
+				'end'         => $afterIdx + strlen( $pm[0] ),
+				'replacement' => $insert . 'img' . $quals,
+			);
+		}
+
+		// Any other structural `-child` after complex pseudo-classes cannot map cleanly; skip.
+		if ( 1 === preg_match( '/^[^\s>+~)]*:(?:first|last|only|nth|nth-last)-child\b/i', $tail ) ) {
+			return null;
+		}
+
+		// Default: `> img...` -> `> picture > img...`.
+		return array(
+			'start'       => $gtPos,
+			'end'         => $j,
+			'replacement' => $sp ? '> picture > ' : '>picture>',
+		);
 	}
 
 	/**

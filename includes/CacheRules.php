@@ -69,17 +69,18 @@ final class CacheRules {
 			}
 		}
 
-		// Do not transform HTML for logged-in editors or page-builder / TranslatePress preview sessions.
+		// Do not transform HTML for logged-in editors, password-protected sessions, or page-builder / TranslatePress preview sessions.
 		if ( ! empty( $_COOKIE ) && is_array( $_COOKIE ) ) {
 			foreach ( array_keys( $_COOKIE ) as $name ) {
-				if ( is_string( $name ) && 1 === preg_match( '/^(wordpress_[0-9a-f]{32}$|wordpress_logged_in_|wordpress_sec_|elementor_preview|trp_edit_translation)/', $name ) ) {
+				if ( is_string( $name ) && 1 === preg_match( '/^(wordpress_[0-9a-f]{32}$|wordpress_logged_in_|wordpress_sec_|wp-postpass_|elementor_preview|trp_edit_translation)/', $name ) ) {
 					return false;
 				}
 			}
 		}
 
-		$excludes = Options::parseLines( (string) ( $sett['exclude_urls'] ?? '' ) );
-		if ( KeyNormalizer::isPathExcluded( $parsed['path'], $excludes, $homeBase ) ) {
+		$excludes     = Options::parseLines( (string) ( $sett['exclude_urls'] ?? '' ) );
+		$langPrefixes = class_exists( Dropin::class ) ? Dropin::detectLangPrefixes() : array();
+		if ( KeyNormalizer::isPathExcluded( $parsed['path'], $excludes, $homeBase, $langPrefixes ) ) {
 			return false;
 		}
 

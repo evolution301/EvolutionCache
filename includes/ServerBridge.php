@@ -99,6 +99,9 @@ final class ServerBridge {
 		if ( ! $isBg && ! self::isLiteSpeed() ) {
 			return; // Non-LiteSpeed HTTP request: never leave orphaned .ls-purge-pending files.
 		}
+		if ( $isBg && self::isKnownNonLiteSpeed() ) {
+			return; // CLI/Cron on a verified non-LiteSpeed server (Nginx/Apache): skip orphaned pending file.
+		}
 
 		if ( ! $isBg && self::isLiteSpeed() && ! headers_sent() ) {
 			header( 'X-LiteSpeed-Purge: tag=ec_all', false );
@@ -141,6 +144,9 @@ final class ServerBridge {
 		if ( ! $isBg && ! self::isLiteSpeed() ) {
 			return; // Non-LiteSpeed HTTP request: never leave orphaned .ls-purge-pending files.
 		}
+		if ( $isBg && self::isKnownNonLiteSpeed() ) {
+			return; // CLI/Cron on a verified non-LiteSpeed server (Nginx/Apache): skip orphaned pending file.
+		}
 
 		if ( ! $isBg && self::isLiteSpeed() && ! headers_sent() ) {
 			header( 'X-LiteSpeed-Purge: ' . implode( ',', $tags ), false );
@@ -152,13 +158,23 @@ final class ServerBridge {
 
 	/**
 	 * Flush any pending LiteSpeed purges queued by WP-CLI or WP-Cron on the
-	 * next HTTP request (hooked on init priority 1).
+	 * next HTTP request (hooked on init priority 1). Also cleans up any orphaned
+	 * pending file on verified non-LiteSpeed HTTP servers.
 	 */
 	public static function maybeFlushPendingPurge(): void {
-		if ( defined( 'WP_CLI' ) || defined( 'DOING_CRON' ) || headers_sent() || ! self::isLiteSpeed() ) {
+		if ( defined( 'WP_CLI' ) || defined( 'DOING_CRON' ) ) {
 			return;
 		}
 		$file = CacheStore::root() . self::PENDING_FILE;
+		if ( ! self::isLiteSpeed() ) {
+			if ( is_file( $file ) ) {
+				@unlink( $file );
+			}
+			return;
+		}
+		if ( headers_sent() ) {
+			return;
+		}
 		if ( ! is_file( $file ) || 0 === (int) @filesize( $file ) ) {
 			return;
 		}
@@ -195,6 +211,25 @@ final class ServerBridge {
 		if ( ! empty( $safe ) ) {
 			header( 'X-LiteSpeed-Purge: ' . implode( ',', $safe ), false );
 		}
+	}
+
+	/**
+	 * Check whether config.json previously recorded a verified non-LiteSpeed HTTP server (`is_ls === 0`).
+	 */
+	private static function isKnownNonLiteSpeed(): bool {
+		if ( ! class_exists( Dropin::class ) ) {
+			return false;
+		}
+		$cfgFile = Dropin::configPath();
+		if ( ! is_readable( $cfgFile ) ) {
+			return false;
+		}
+		$raw = @file_get_contents( $cfgFile );
+		if ( ! is_string( $raw ) || '' === $raw ) {
+			return false;
+		}
+		$cfg = json_decode( $raw, true );
+		return is_array( $cfg ) && array_key_exists( 'is_ls', $cfg ) && 0 === (int) $cfg['is_ls'];
 	}
 
 	/**

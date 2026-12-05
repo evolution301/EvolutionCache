@@ -58,8 +58,8 @@ final class ImageQueue {
 	/** Hard upper bound on files walked in uploads/ so huge sites never stall. */
 	const SCAN_MAX_FILES_CAP = 4000;
 
-	/** Minimum seconds between completed full uploads/ directory scans unless forced. */
-	const SCAN_TTL_SECONDS = 3600;
+	/** Minimum seconds between completed full uploads/ directory scans unless forced (6h). */
+	const SCAN_TTL_SECONDS = 21600;
 
 	/** Max attempts before blacklisting a problematic image. */
 	const MAX_ATTEMPTS = 2;
@@ -90,6 +90,9 @@ final class ImageQueue {
 
 	/** @var bool Whether the most recent processBatch() call skipped due to lock contention. */
 	private static $lastBatchLockBusy = false;
+
+	/** @var array{key:string,baseDir:string,baseNorm:string,baseUrl:string}|null Per-request uploads location cache. */
+	private static $uploadsLocCache = null;
 
 	/**
 	 * Register WP-Cron handler for background batch transcoding.
@@ -140,6 +143,7 @@ final class ImageQueue {
 		self::$ranSliceInRequest = false;
 		self::$inTick            = false;
 		self::$lastBatchLockBusy = false;
+		self::$uploadsLocCache   = null;
 	}
 
 	/**
@@ -285,7 +289,7 @@ final class ImageQueue {
 		}
 
 		$mtime  = (string) @filemtime( $localPath );
-		$id     = substr( hash( 'sha256', $srcUrl . '|' . $size . '|' . $mtime . '|' . self::VARIANT_SIG ), 0, 20 );
+		$id     = self::canonicalVariantId( $srcUrl, $localPath, (int) $size, $mtime );
 		$prefix = 'img-' . $id;
 
 		$widths   = self::targetWidths( $origWidth, $multiBreakpoint );
@@ -301,16 +305,18 @@ final class ImageQueue {
 		foreach ( $widths as $w ) {
 			if ( $wantAvif ) {
 				$fname = $prefix . '-' . $w . 'w.avif';
-				if ( file_exists( self::resolveAssetPath( $fname ) ) ) {
-					$out['avif'][ $w ] = self::resolveAssetUrl( $fname );
+				$found = self::findExistingAssetUrl( $fname );
+				if ( null !== $found ) {
+					$out['avif'][ $w ] = $found;
 				} else {
 					$out['missing'] = true;
 				}
 			}
 			if ( $wantWebp && ! ( 'webp' === $ext && $w >= $origWidth ) ) {
 				$fname = $prefix . '-' . $w . 'w.webp';
-				if ( file_exists( self::resolveAssetPath( $fname ) ) ) {
-					$out['webp'][ $w ] = self::resolveAssetUrl( $fname );
+				$found = self::findExistingAssetUrl( $fname );
+				if ( null !== $found ) {
+					$out['webp'][ $w ] = $found;
 				} else {
 					$out['missing'] = true;
 				}
@@ -340,7 +346,7 @@ final class ImageQueue {
 		}
 
 		$mtime = (string) @filemtime( $localPath );
-		$id    = substr( hash( 'sha256', $srcUrl . '|' . $size . '|' . $mtime . '|' . self::VARIANT_SIG ), 0, 20 );
+		$id    = self::canonicalVariantId( $srcUrl, $localPath, (int) $size, $mtime );
 
 		// Fast path: already settled for this breakpoint mode in this request.
 		if ( self::isFinishedOrBlacklisted( $id, $multiBreakpoint ) ) {
@@ -528,11 +534,12 @@ final class ImageQueue {
 				$startCursor = 0;
 			}
 
-			$sett      = class_exists( '\\FeatherCache\\Options' ) ? Options::all() : array( 'img_resize' => 1 );
-			$multi     = ! array_key_exists( 'img_resize', $sett ) || ! empty( $sett['img_resize'] );
-			$toEnqueue = array();
-			$scanned   = 0;
-			$idx       = $startCursor;
+			$sett        = class_exists( '\\FeatherCache\\Options' ) ? Options::all() : array( 'img_resize' => 1 );
+			$multi       = ! array_key_exists( 'img_resize', $sett ) || ! empty( $sett['img_resize'] );
+			$toEnqueue   = array();
+			$alreadyDone = array();
+			$scanned     = 0;
+			$idx         = $startCursor;
 
 			while ( $idx < $totalCandidates && $scanned < $maxScanFiles ) {
 				if ( count( $toEnqueue ) >= $maxEnqueue || ( $itemsCount + count( $toEnqueue ) ) >= self::QUEUE_MAX_ITEMS ) {
@@ -556,13 +563,24 @@ final class ImageQueue {
 
 				$mtime  = (string) @filemtime( $localPath );
 				$srcUrl = rtrim( $baseUrl, '/' ) . '/' . self::encodeRelUrlPath( $rel );
-				$id     = substr( hash( 'sha256', $srcUrl . '|' . $size . '|' . $mtime . '|' . self::VARIANT_SIG ), 0, 20 );
+				$id     = self::canonicalVariantId( $srcUrl, $localPath, (int) $size, $mtime );
 
 				if ( isset( $blackSnap[ $id ] ) || isset( $itemsSnap[ $id ] ) || isset( $toEnqueue[ $id ] ) ) {
 					continue;
 				}
 				if ( isset( $doneSnap[ $id ] ) && ( ! $multi || 's' !== $doneSnap[ $id ] ) ) {
 					continue;
+				}
+
+				// Disk-truth guard: even if an older ID was evicted from $queue['done'] on huge libraries,
+				// never re-enqueue files whose expected variants already exist on disk (kills infinite loops).
+				$candDims = self::getDimensions( $localPath );
+				if ( null !== $candDims && $candDims['w'] > 0 ) {
+					$existingVars = self::lookupVariants( $srcUrl, $localPath, $candDims['w'], $multi );
+					if ( ! $existingVars['missing'] && ( ! empty( $existingVars['avif'] ) || ! empty( $existingVars['webp'] ) ) ) {
+						$alreadyDone[ $id ] = $multi ? 'm' : 's';
+						continue;
+					}
 				}
 
 				$toEnqueue[ $id ] = array(
@@ -576,6 +594,8 @@ final class ImageQueue {
 				);
 			}
 
+			self::flushDimensionCache();
+
 			$reachedEnd     = ( $idx >= $totalCandidates );
 			$actualEnqueued = 0;
 
@@ -585,8 +605,19 @@ final class ImageQueue {
 				if ( ! isset( $queue['items'] ) || ! is_array( $queue['items'] ) ) {
 					$queue['items'] = array();
 				}
-				$doneMap  = ( isset( $queue['done'] ) && is_array( $queue['done'] ) ) ? $queue['done'] : array();
+				if ( ! isset( $queue['done'] ) || ! is_array( $queue['done'] ) ) {
+					$queue['done'] = array();
+				}
+				$doneMap  = $queue['done'];
 				$blackMap = ( isset( $queue['blacklist'] ) && is_array( $queue['blacklist'] ) ) ? $queue['blacklist'] : array();
+
+				foreach ( $alreadyDone as $doneId => $modeFlag ) {
+					$doneMap[ $doneId ] = $modeFlag;
+				}
+				if ( count( $doneMap ) > 20000 ) {
+					$doneMap = array_slice( $doneMap, -15000, null, true );
+				}
+				$queue['done'] = $doneMap;
 
 				foreach ( $toEnqueue as $id => $entry ) {
 					if ( count( $queue['items'] ) >= self::QUEUE_MAX_ITEMS ) {
@@ -1044,12 +1075,12 @@ final class ImageQueue {
 					}
 				}
 
-				// Bound done & blacklist maps so .img-queue.json never grows unbounded.
-				if ( count( $queue['done'] ) > 6000 ) {
-					$queue['done'] = array_slice( $queue['done'], -4500, null, true );
+				// Bound done & blacklist maps generously so large media libraries never thrash in re-enqueue loops.
+				if ( count( $queue['done'] ) > 20000 ) {
+					$queue['done'] = array_slice( $queue['done'], -15000, null, true );
 				}
-				if ( count( $queue['blacklist'] ) > 2000 ) {
-					$queue['blacklist'] = array_slice( $queue['blacklist'], -1000, null, true );
+				if ( count( $queue['blacklist'] ) > 4000 ) {
+					$queue['blacklist'] = array_slice( $queue['blacklist'], -3000, null, true );
 				}
 
 				$stats['remaining']   = count( $queue['items'] );
@@ -1207,10 +1238,16 @@ final class ImageQueue {
 	 */
 	private static function saveGdVariant( $img, string $fmt, string $filename, int $origBytes ): string {
 		$target = self::resolveAssetPath( $filename );
-		if ( file_exists( $target ) ) {
+		if ( file_exists( $target ) || file_exists( self::assetDir() . $filename ) ) {
 			return 'exists';
 		}
-		@mkdir( dirname( $target ), 0755, true );
+		$targetDir = dirname( $target );
+		if ( ! is_dir( $targetDir ) ) {
+			@mkdir( $targetDir, 0755, true );
+			if ( class_exists( '\\FeatherCache\\CacheStore' ) && method_exists( CacheStore::class, 'ensureAssetDirGuard' ) ) {
+				CacheStore::ensureAssetDirGuard( $targetDir );
+			}
+		}
 		$tmp = $target . '.tmp.' . getmypid();
 
 		$ok = false;
@@ -1419,6 +1456,77 @@ final class ImageQueue {
 			return CacheStore::assetUrl( $filename );
 		}
 		return content_url( 'cache/feathercache/assets/' . $filename );
+	}
+
+	/**
+	 * Locate an already-generated variant across the sharded layout (`assets/img/{hh}/`)
+	 * with transparent fallback to legacy flat `assets/` files from <= v2.1.8.
+	 */
+	private static function findExistingAssetUrl( string $filename ): ?string {
+		$shardedPath = self::resolveAssetPath( $filename );
+		if ( file_exists( $shardedPath ) ) {
+			return self::resolveAssetUrl( $filename );
+		}
+		$legacyPath = self::assetDir() . $filename;
+		if ( $legacyPath !== $shardedPath && file_exists( $legacyPath ) ) {
+			return content_url( 'cache/feathercache/assets/' . $filename );
+		}
+		return null;
+	}
+
+	/**
+	 * Compute a canonical 20-char SHA-256 variant ID from the canonical local file URL,
+	 * file size, and mtime so root-relative paths, http/https, query strings (?ver=),
+	 * and WP Hide aliases for the same file share ONE variant set with discoverUploads().
+	 */
+	public static function canonicalVariantId( string $srcUrl, string $localPath, int $size, string $mtime ): string {
+		$canonUrl = $srcUrl;
+		$cacheKey = ( defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR : '' ) . '|' . ( function_exists( 'home_url' ) ? (string) home_url() : '' );
+		if ( null === self::$uploadsLocCache || self::$uploadsLocCache['key'] !== $cacheKey ) {
+			list( $uDir, $uUrl ) = self::resolveUploadsLocation();
+			$uReal = @realpath( $uDir );
+			$uNorm = rtrim( str_replace( '\\', '/', ( false !== $uReal && is_dir( $uReal ) ) ? $uReal : $uDir ), '/' );
+			self::$uploadsLocCache = array(
+				'key'      => $cacheKey,
+				'baseDir'  => $uDir,
+				'baseNorm' => $uNorm,
+				'baseUrl'  => rtrim( $uUrl, '/' ),
+			);
+		}
+
+		$realLocal = @realpath( $localPath );
+		$localNorm = str_replace( '\\', '/', ( false !== $realLocal ) ? $realLocal : $localPath );
+		$uPref     = self::$uploadsLocCache['baseNorm'] . '/';
+		if ( '' !== self::$uploadsLocCache['baseNorm'] && 0 === strpos( $localNorm, $uPref ) ) {
+			$rel      = substr( $localNorm, strlen( $uPref ) );
+			$canonUrl = self::$uploadsLocCache['baseUrl'] . '/' . self::encodeRelUrlPath( $rel );
+		} else {
+			// Outside uploads/ (e.g. theme/plugin images, including WP Hide aliased paths):
+			// prefer canonical on-disk relative path inside WP_CONTENT_DIR / ABSPATH so all
+			// aliases, schemes, and ?ver= query strings resolve to ONE canonical variant ID.
+			$contentReal = defined( 'WP_CONTENT_DIR' ) ? @realpath( WP_CONTENT_DIR ) : false;
+			$absReal     = defined( 'ABSPATH' ) ? @realpath( ABSPATH ) : false;
+			$contentNorm = ( false !== $contentReal ) ? rtrim( str_replace( '\\', '/', $contentReal ), '/' ) . '/' : '';
+			$absNorm     = ( false !== $absReal ) ? rtrim( str_replace( '\\', '/', $absReal ), '/' ) . '/' : '';
+			if ( '' !== $contentNorm && 0 === strpos( $localNorm, $contentNorm ) ) {
+				$canonUrl = 'wp-content/' . substr( $localNorm, strlen( $contentNorm ) );
+			} elseif ( '' !== $absNorm && 0 === strpos( $localNorm, $absNorm ) ) {
+				$canonUrl = 'abspath/' . substr( $localNorm, strlen( $absNorm ) );
+			} else {
+				$qPos   = strcspn( $srcUrl, '?#' );
+				$noFrag = substr( $srcUrl, 0, $qPos );
+				if ( '' !== $noFrag ) {
+					$parts = function_exists( 'wp_parse_url' ) ? wp_parse_url( $noFrag ) : parse_url( $noFrag );
+					if ( is_array( $parts ) && ! empty( $parts['path'] ) && class_exists( '\\FeatherCache\\Dropin' ) ) {
+						$canonUrl = Dropin::canonicalHomeUrl( (string) $parts['path'] );
+					} else {
+						$canonUrl = $noFrag;
+					}
+				}
+			}
+		}
+
+		return substr( hash( 'sha256', $canonUrl . '|' . $size . '|' . $mtime . '|' . self::VARIANT_SIG ), 0, 20 );
 	}
 
 	/** Private metadata stored strictly under non-public cache root (NEVER inside public assets/). */

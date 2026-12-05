@@ -132,8 +132,10 @@ final class Embeds {
 		$divCls = trim( 'ec-facade ' . $cls );
 
 		$style = '';
-		$w     = isset( $parsed['attrs']['width']['value'] ) ? (int) $parsed['attrs']['width']['value'] : 0;
-		$h     = isset( $parsed['attrs']['height']['value'] ) ? (int) $parsed['attrs']['height']['value'] : 0;
+		$rawW  = isset( $parsed['attrs']['width']['value'] ) ? trim( (string) $parsed['attrs']['width']['value'] ) : '';
+		$rawH  = isset( $parsed['attrs']['height']['value'] ) ? trim( (string) $parsed['attrs']['height']['value'] ) : '';
+		$w     = ( '' !== $rawW && 1 === preg_match( '/^(\d+(?:\.\d+)?)\s*(?:px)?$/i', $rawW, $wm ) ) ? (int) round( (float) $wm[1] ) : 0;
+		$h     = ( '' !== $rawH && 1 === preg_match( '/^(\d+(?:\.\d+)?)\s*(?:px)?$/i', $rawH, $hm ) ) ? (int) round( (float) $hm[1] ) : 0;
 		if ( $w > 0 && $h > 0 ) {
 			$style = ' style="aspect-ratio:' . $w . '/' . $h . '"';
 		}

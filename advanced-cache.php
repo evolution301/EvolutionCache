@@ -308,6 +308,29 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 		$normQuery = $keep ? http_build_query( $keep ) : '';
 	}
 
+	$langPrefixes   = ( isset( $cfg['lang_prefixes'] ) && is_array( $cfg['lang_prefixes'] ) ) ? $cfg['lang_prefixes'] : array();
+	$hasExplicitPfx = false;
+	$langStripped   = '';
+	if ( '/' !== $normRelPath && ! empty( $langPrefixes ) ) {
+		$lowerPath = strtolower( $normRelPath );
+		foreach ( $langPrefixes as $slug ) {
+			if ( ! is_string( $slug ) || '' === $slug ) {
+				continue;
+			}
+			$s = '/' . trim( strtolower( $slug ), '/' );
+			if ( $lowerPath === $s ) {
+				$hasExplicitPfx = true;
+				$langStripped   = '/';
+				break;
+			}
+			if ( 0 === strpos( $lowerPath, $s . '/' ) ) {
+				$hasExplicitPfx = true;
+				$langStripped   = substr( $normRelPath, strlen( $s ) );
+				break;
+			}
+		}
+	}
+
 	if ( isset( $cfg['ex'] ) && is_array( $cfg['ex'] ) ) {
 		foreach ( $cfg['ex'] as $ex ) {
 			if ( ! is_string( $ex ) || '' === $ex ) {
@@ -317,7 +340,10 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 				if ( 1 === @preg_match( $ex, $normPath ) || ( $normRelPath !== $normPath && 1 === @preg_match( $ex, $normRelPath ) ) ) {
 					return;
 				}
-			} elseif ( 0 === strpos( $normPath, $ex ) || ( $normRelPath !== $normPath && 0 === strpos( $normRelPath, $ex ) ) ) {
+			} elseif ( 0 === strpos( $normPath, $ex )
+				|| ( $normRelPath !== $normPath && 0 === strpos( $normRelPath, $ex ) )
+				|| ( '' !== $langStripped && '/' !== $ex && 0 === strpos( $langStripped, $ex ) )
+			) {
 				return;
 			}
 		}
@@ -348,22 +374,6 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 		}
 		if ( $isMobile ) {
 			$view = 'm';
-		}
-	}
-
-	$langPrefixes   = ( isset( $cfg['lang_prefixes'] ) && is_array( $cfg['lang_prefixes'] ) ) ? $cfg['lang_prefixes'] : array();
-	$hasExplicitPfx = false;
-	if ( '/' !== $normRelPath && ! empty( $langPrefixes ) ) {
-		$lowerPath = strtolower( $normRelPath );
-		foreach ( $langPrefixes as $slug ) {
-			if ( ! is_string( $slug ) || '' === $slug ) {
-				continue;
-			}
-			$s = '/' . trim( strtolower( $slug ), '/' );
-			if ( $lowerPath === $s || 0 === strpos( $lowerPath, $s . '/' ) ) {
-				$hasExplicitPfx = true;
-				break;
-			}
 		}
 	}
 

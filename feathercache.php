@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       EvolutionCache
  * Description:       面向现代 AI 建站 WordPress 的轻量级整页缓存与双 100 前端加速引擎（纯体分离 Brotli/Gzip + SWR + LiteSpeed 联动 + CSS/JS/LCP/字体/Section 优化）。Fail-open 设计，零第三方依赖、零外网请求、零遥测。
- * Version:           2.1.8
+ * Version:           2.1.9
  * Update URI:        https://github.com/evolution301/EvolutionCache
  * Requires at least: 5.8
  * Requires PHP:      7.4
@@ -16,7 +16,7 @@ namespace FeatherCache;
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'FEATHERCACHE_VERSION', '2.1.8' );
+define( 'FEATHERCACHE_VERSION', '2.1.9' );
 define( 'FEATHERCACHE_FILE', __FILE__ );
 define( 'FEATHERCACHE_DIR', __DIR__ . '/' );
 define( 'FEATHERCACHE_CACHE_DIR', WP_CONTENT_DIR . '/cache/feathercache/' );
@@ -186,9 +186,14 @@ final class Plugin {
 	}
 
 	public static function activate(): void {
-		$s = Options::all();
-		update_option( Options::OPT, $s, false );
-		Options::ensureApiKey();
+		Admin::$suppressAutoFlush = true;
+		try {
+			$s = Options::all();
+			update_option( Options::OPT, $s, false );
+			Options::ensureApiKey();
+		} finally {
+			Admin::$suppressAutoFlush = false;
+		}
 
 		CacheStore::initDirs( true );
 		self::maybeClearOpcache();
@@ -226,91 +231,98 @@ final class Plugin {
 			return;
 		}
 
-		if ( ! is_string( $stored ) || version_compare( $stored, '1.1.0', '<' ) ) {
-			Options::patch( array( 'mobile_cache' => 0 ) );
-		}
-
-		if ( ! is_string( $stored ) || version_compare( $stored, '1.3.1', '<' ) ) {
-			Options::ensureApiKey();
-		}
-
-		if ( ! is_string( $stored ) || version_compare( $stored, '2.0.0', '<' ) ) {
-			// Merge v2.0 defaults while preserving user custom exclusions/API key.
-			$existing = get_option( Options::OPT, array() );
-			if ( ! is_array( $existing ) ) {
-				$existing = array();
+		// Prevent Admin::onSettingsUpdated() from firing an unintended full page-cache flush
+		// whenever an upgrade step migrates option values (e.g. cache_ttl 3600 -> 86400).
+		Admin::$suppressAutoFlush = true;
+		try {
+			if ( ! is_string( $stored ) || version_compare( $stored, '1.1.0', '<' ) ) {
+				Options::patch( array( 'mobile_cache' => 0 ) );
 			}
-			$merged = array_merge( Options::defaults(), $existing );
-			// Upgrade old 4000ms short timeout (which fired inside Lighthouse window) to 12000ms.
-			if ( isset( $existing['js_delay_timeout'] ) && 4000 === (int) $existing['js_delay_timeout'] ) {
-				$merged['js_delay_timeout'] = 12000;
-			}
-			// Preserve existing API key explicitly.
-			$apiKey = Options::ensureApiKey();
-			$clean  = Options::sanitize( $merged );
-			$clean['api_key'] = $apiKey;
-			update_option( Options::OPT, $clean, false );
 
-			// Remove legacy assets/.opc-* markers (now stored at cache root).
-			foreach ( (array) glob( FEATHERCACHE_CACHE_DIR . 'assets/.opc-*' ) as $oldOpc ) {
-				if ( is_string( $oldOpc ) && is_file( $oldOpc ) ) {
-					@unlink( $oldOpc );
+			if ( ! is_string( $stored ) || version_compare( $stored, '1.3.1', '<' ) ) {
+				Options::ensureApiKey();
+			}
+
+			if ( ! is_string( $stored ) || version_compare( $stored, '2.0.0', '<' ) ) {
+				// Merge v2.0 defaults while preserving user custom exclusions/API key.
+				$existing = get_option( Options::OPT, array() );
+				if ( ! is_array( $existing ) ) {
+					$existing = array();
+				}
+				$merged = array_merge( Options::defaults(), $existing );
+				// Upgrade old 4000ms short timeout (which fired inside Lighthouse window) to 12000ms.
+				if ( isset( $existing['js_delay_timeout'] ) && 4000 === (int) $existing['js_delay_timeout'] ) {
+					$merged['js_delay_timeout'] = 12000;
+				}
+				// Preserve existing API key explicitly.
+				$apiKey = Options::ensureApiKey();
+				$clean  = Options::sanitize( $merged );
+				$clean['api_key'] = $apiKey;
+				update_option( Options::OPT, $clean, false );
+
+				// Remove legacy assets/.opc-* markers (now stored at cache root).
+				foreach ( (array) glob( FEATHERCACHE_CACHE_DIR . 'assets/.opc-*' ) as $oldOpc ) {
+					if ( is_string( $oldOpc ) && is_file( $oldOpc ) ) {
+						@unlink( $oldOpc );
+					}
+				}
+
+				// Clear v1.x meta\x00body HTML files cleanly and install standalone v2.0 drop-in + config.json v3.
+				CacheStore::flush( false );
+				Dropin::install();
+				Warmer::syncSchedule();
+				self::ensureCronGuard();
+			}
+
+			if ( ! is_string( $stored ) || version_compare( $stored, '2.0.1', '<' ) ) {
+				$cur = get_option( Options::OPT, array() );
+				if ( is_array( $cur ) && ! array_key_exists( 'github_updates', $cur ) ) {
+					Options::patch( array( 'github_updates' => 1 ) );
+				}
+				Dropin::install();
+				Dropin::writeConfig();
+			}
+
+			if ( ! is_string( $stored ) || version_compare( $stored, '2.1.0', '<' ) ) {
+				Dropin::install();
+				Dropin::writeConfig();
+				CacheStore::flush( false );
+				Warmer::syncSchedule();
+				self::ensureCronGuard();
+			}
+
+			if ( ! is_string( $stored ) || version_compare( $stored, '2.1.2', '<' ) ) {
+				Dropin::install();
+				Dropin::writeConfig();
+				Warmer::syncSchedule();
+				self::ensureCronGuard();
+				if ( class_exists( Opt\ImageQueue::class ) && method_exists( Opt\ImageQueue::class, 'scheduleAutoTick' ) ) {
+					Opt\ImageQueue::scheduleAutoTick();
 				}
 			}
 
-			// Clear v1.x meta\x00body HTML files cleanly and install standalone v2.0 drop-in + config.json v3.
-			CacheStore::flush( false );
-			Dropin::install();
-			Warmer::syncSchedule();
-			self::ensureCronGuard();
-		}
-
-		if ( ! is_string( $stored ) || version_compare( $stored, '2.0.1', '<' ) ) {
-			$cur = get_option( Options::OPT, array() );
-			if ( is_array( $cur ) && ! array_key_exists( 'github_updates', $cur ) ) {
-				Options::patch( array( 'github_updates' => 1 ) );
+			if ( ! is_string( $stored ) || version_compare( $stored, '2.1.3', '<' ) ) {
+				$cur = get_option( Options::OPT, array() );
+				if ( is_array( $cur ) && ( ! isset( $cur['cache_ttl'] ) || 3600 === (int) $cur['cache_ttl'] ) ) {
+					Options::patch( array( 'cache_ttl' => 86400 ) );
+				}
+				Dropin::install();
+				Dropin::writeConfig();
+				Warmer::syncSchedule();
 			}
-			Dropin::install();
-			Dropin::writeConfig();
-		}
 
-		if ( ! is_string( $stored ) || version_compare( $stored, '2.1.0', '<' ) ) {
-			Dropin::install();
-			Dropin::writeConfig();
-			CacheStore::flush( false );
-			Warmer::syncSchedule();
-			self::ensureCronGuard();
-		}
-
-		if ( ! is_string( $stored ) || version_compare( $stored, '2.1.2', '<' ) ) {
-			Dropin::install();
-			Dropin::writeConfig();
-			Warmer::syncSchedule();
-			self::ensureCronGuard();
-			if ( class_exists( Opt\ImageQueue::class ) && method_exists( Opt\ImageQueue::class, 'scheduleAutoTick' ) ) {
-				Opt\ImageQueue::scheduleAutoTick();
+			if ( ! is_string( $stored ) || version_compare( $stored, '2.1.9', '<' ) ) {
+				Dropin::install();
+				Dropin::writeConfig();
 			}
-		}
 
-		if ( ! is_string( $stored ) || version_compare( $stored, '2.1.3', '<' ) ) {
-			$cur = get_option( Options::OPT, array() );
-			if ( is_array( $cur ) && ( ! isset( $cur['cache_ttl'] ) || 3600 === (int) $cur['cache_ttl'] ) ) {
-				Options::patch( array( 'cache_ttl' => 86400 ) );
+			if ( ! get_option( 'feathercache_activated_at', 0 ) ) {
+				update_option( 'feathercache_activated_at', time(), false );
 			}
-			Dropin::install();
-			Dropin::writeConfig();
-			Warmer::syncSchedule();
+			update_option( 'feathercache_version', FEATHERCACHE_VERSION, false );
+		} finally {
+			Admin::$suppressAutoFlush = false;
 		}
-
-		if ( ! is_string( $stored ) || version_compare( $stored, '2.1.7', '<' ) ) {
-			Dropin::install();
-			Dropin::writeConfig();
-		}
-
-		if ( ! get_option( 'feathercache_activated_at', 0 ) ) {
-			update_option( 'feathercache_activated_at', time(), false );
-		}
-		update_option( 'feathercache_version', FEATHERCACHE_VERSION, false );
 	}
 }
 

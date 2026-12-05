@@ -491,6 +491,21 @@ check_serve(
 	&& false !== strpos( fc_hdr( $rR2RootEs, 'cache-control' ), 's-maxage=' )
 );
 
+// --- Scenario M: v2.1.9 multilingual checkout/cart exclusion (/ar/checkout/, /es/cart/) in drop-in ---
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/ar/checkout/', '<html><body>TRAP_AR_CHECKOUT</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/ar/checkout/' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/es/cart/', '<html><body>TRAP_ES_CART</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/es/cart/' ) );
+\FeatherCache\CacheStore::writePage( 'http://127.0.0.1/ar/', '<html><body>AR_HOME_OK</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/ar/' ) );
+$rV219ArChk  = fc_http_req( $port, 'GET', '/ar/checkout/', array( 'Accept-Encoding' => 'identity' ) );
+$rV219EsCart = fc_http_req( $port, 'GET', '/es/cart/', array( 'Accept-Encoding' => 'identity' ) );
+$rV219ArHome = fc_http_req( $port, 'GET', '/ar/', array( 'Accept-Encoding' => 'identity' ) );
+check_serve(
+	'serve/v2.1.9: drop-in bypasses multilingual /ar/checkout/ and /es/cart/ (FC-MISS) while serving /ar/ homepage (HIT (d))',
+	'FC-MISS' === $rV219ArChk['body']
+	&& 'FC-MISS' === $rV219EsCart['body']
+	&& 200 === $rV219ArHome['status'] && '<html><body>AR_HOME_OK</body></html>' === $rV219ArHome['body']
+	&& 'HIT (d)' === fc_hdr( $rV219ArHome, 'x-feathercache' )
+);
+
 $GLOBALS['__home_base'] = 'https://example.test';
 unset( $GLOBALS['__options']['trp_settings'], $GLOBALS['__options']['icl_sitepress_settings'], $GLOBALS['__options']['trp_ald_settings'] );
 \FeatherCache\Dropin::writeConfig();

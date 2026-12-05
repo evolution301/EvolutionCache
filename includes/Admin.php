@@ -38,6 +38,14 @@ final class Admin {
 	);
 
 	/**
+	 * Internal guard set by Plugin::upgrade() / Plugin::activate() so non-destructive
+	 * programmatic option migrations never trigger an unintended full page-cache flush.
+	 *
+	 * @var bool
+	 */
+	public static $suppressAutoFlush = false;
+
+	/**
 	 * Mount the toolbar dropdown on BOTH frontend and wp-admin.
 	 * Called unconditionally from Plugin::boot() (never gated behind is_admin()).
 	 */
@@ -193,18 +201,28 @@ final class Admin {
 		Dropin::ensureRuntime( true );
 		Warmer::syncSchedule();
 
-		if ( ! is_array( $oldValue ) || ! is_array( $newValue ) ) {
+		if ( self::$suppressAutoFlush || ! is_array( $oldValue ) || ! is_array( $newValue ) ) {
 			return;
 		}
 
-		$keys    = array_unique( array_merge( array_keys( $oldValue ), array_keys( $newValue ) ) );
-		$changed = false;
+		// Compare effective values against Options::defaults() so legacy installs missing newly added
+		// option keys never suffer a false-positive full cache flush when saving unrelated settings.
+		$defaults = Options::defaults();
+		$keys     = array_unique( array_merge( array_keys( $oldValue ), array_keys( $newValue ) ) );
+		$changed  = false;
 		foreach ( $keys as $k ) {
 			if ( in_array( $k, self::NON_FLUSH_KEYS, true ) ) {
 				continue;
 			}
-			$prev = array_key_exists( $k, $oldValue ) ? $oldValue[ $k ] : null;
-			$next = array_key_exists( $k, $newValue ) ? $newValue[ $k ] : null;
+			$prev = array_key_exists( $k, $oldValue ) ? $oldValue[ $k ] : ( $defaults[ $k ] ?? null );
+			$next = array_key_exists( $k, $newValue ) ? $newValue[ $k ] : ( $defaults[ $k ] ?? null );
+			if ( in_array( $k, Options::BOOL_KEYS, true ) ) {
+				$prev = empty( $prev ) ? 0 : 1;
+				$next = empty( $next ) ? 0 : 1;
+			} elseif ( isset( Options::INT_RANGES[ $k ] ) ) {
+				$prev = (int) $prev;
+				$next = (int) $next;
+			}
 			if ( $prev !== $next ) {
 				$changed = true;
 				break;

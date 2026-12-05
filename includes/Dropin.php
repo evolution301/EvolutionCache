@@ -192,8 +192,9 @@ final class Dropin {
 			}
 
 			if ( null === $cfg ) {
-				$prevGen = ( is_array( $decoded ) && isset( $decoded['gen'] ) ) ? (int) $decoded['gen'] : 0;
-				$cfg     = self::buildConfigArray( $prevGen );
+				$prevGen  = ( is_array( $decoded ) && isset( $decoded['gen'] ) ) ? (int) $decoded['gen'] : 0;
+				$prevIsLs = ( is_array( $decoded ) && array_key_exists( 'is_ls', $decoded ) ) ? $decoded['is_ls'] : null;
+				$cfg      = self::buildConfigArray( $prevGen, $prevIsLs );
 			}
 			$cfg['gen'] = ( isset( $cfg['gen'] ) ? (int) $cfg['gen'] : 0 ) + 1;
 			self::$gen  = (int) $cfg['gen'];
@@ -229,17 +230,23 @@ final class Dropin {
 
 		$lock = self::acquireConfigLock();
 		try {
-			$cfgFile = self::configPath();
-			$gen     = 0;
+			$cfgFile  = self::configPath();
+			$gen      = 0;
+			$prevIsLs = null;
 			if ( is_readable( $cfgFile ) ) {
 				$raw     = @file_get_contents( $cfgFile );
 				$decoded = ( is_string( $raw ) && '' !== $raw ) ? json_decode( $raw, true ) : null;
-				if ( is_array( $decoded ) && isset( $decoded['gen'] ) ) {
-					$gen = (int) $decoded['gen'];
+				if ( is_array( $decoded ) ) {
+					if ( isset( $decoded['gen'] ) ) {
+						$gen = (int) $decoded['gen'];
+					}
+					if ( array_key_exists( 'is_ls', $decoded ) ) {
+						$prevIsLs = $decoded['is_ls'];
+					}
 				}
 			}
 
-			$cfg       = self::buildConfigArray( $gen );
+			$cfg       = self::buildConfigArray( $gen, $prevIsLs );
 			self::$gen = $gen;
 			CacheStore::atomicWrite( $cfgFile, (string) wp_json_encode( $cfg ) );
 		} finally {
@@ -408,9 +415,10 @@ final class Dropin {
 	}
 
 	/**
+	 * @param mixed $prevIsLs Previously detected HTTP-context LiteSpeed flag (preserved across CLI/Cron writes).
 	 * @return array<string,mixed>
 	 */
-	private static function buildConfigArray( int $gen ): array {
+	private static function buildConfigArray( int $gen, $prevIsLs = null ): array {
 		$s = Options::all();
 
 		$excludes = array();
@@ -424,8 +432,12 @@ final class Dropin {
 		$homeHost = KeyNormalizer::normalizeHost( (string) wp_parse_url( self::canonicalHomeUrl( '/' ), PHP_URL_HOST ) );
 		$apiKey   = Options::ensureApiKey();
 		$rvSecret = hash_hmac( 'sha256', 'ec-revalidate-v3', $apiKey );
+		$isHttp   = ! defined( 'WP_CLI' ) && ! defined( 'DOING_CRON' ) && 'cli' !== PHP_SAPI;
+		$isLs     = $isHttp
+			? ( ServerBridge::isLiteSpeed() ? 1 : 0 )
+			: ( null !== $prevIsLs ? (int) $prevIsLs : null );
 
-		return array(
+		$cfg = array(
 			'v'             => self::CONFIG_VERSION,
 			'ver'           => FEATHERCACHE_VERSION,
 			'ttl'           => (int) $s['cache_ttl'],
@@ -446,6 +458,10 @@ final class Dropin {
 			'lang_prefixes' => self::detectLangPrefixes(),
 			'ald'           => self::isTranslatePressAldEnabled(),
 		);
+		if ( null !== $isLs ) {
+			$cfg['is_ls'] = $isLs;
+		}
+		return $cfg;
 	}
 
 	/**

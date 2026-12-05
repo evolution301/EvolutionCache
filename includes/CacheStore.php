@@ -775,11 +775,27 @@ final class CacheStore {
 	}
 
 	/**
+	 * Map a sanitized asset filename to its relative path inside assets/.
+	 * Image variants (`img-<20hex>-...`) are sharded into 256 buckets (`img/{hh}/`)
+	 * to prevent flat-directory inode bloat on large media libraries, while CSS/JS
+	 * assets stay directly under assets/.
+	 */
+	public static function assetRelativePath( string $safeFilename ): string {
+		if ( 1 === preg_match( '/^img-([0-9a-f]{2})[0-9a-f]{18}-/i', $safeFilename, $m ) ) {
+			return 'img/' . strtolower( $m[1] ) . '/' . $safeFilename;
+		}
+		return $safeFilename;
+	}
+
+	/**
 	 * Return full disk path for a public cached asset filename.
 	 */
 	public static function assetPath( string $filename ): string {
 		$safe = self::sanitizeAssetFilename( $filename );
-		return self::root() . 'assets/' . $safe;
+		if ( '' === $safe ) {
+			return self::root() . 'assets/';
+		}
+		return self::root() . 'assets/' . self::assetRelativePath( $safe );
 	}
 
 	/**
@@ -787,7 +803,10 @@ final class CacheStore {
 	 */
 	public static function assetUrl( string $filename ): string {
 		$safe = self::sanitizeAssetFilename( $filename );
-		return content_url( 'cache/feathercache/assets/' . $safe );
+		if ( '' === $safe ) {
+			return content_url( 'cache/feathercache/assets/' );
+		}
+		return content_url( 'cache/feathercache/assets/' . self::assetRelativePath( $safe ) );
 	}
 
 	/**
@@ -800,7 +819,14 @@ final class CacheStore {
 			return null;
 		}
 		self::initDirs();
-		$path = self::root() . 'assets/' . $safe;
+		$path = self::root() . 'assets/' . self::assetRelativePath( $safe );
+		$dir  = dirname( $path );
+		if ( ! is_dir( $dir ) ) {
+			if ( ! wp_mkdir_p( $dir ) ) {
+				return null;
+			}
+			self::ensureAssetDirGuard( $dir );
+		}
 		if ( is_file( $path ) ) {
 			return self::assetUrl( $safe );
 		}
@@ -808,6 +834,21 @@ final class CacheStore {
 			return null;
 		}
 		return self::assetUrl( $safe );
+	}
+
+	/**
+	 * Place silent index.php guards inside newly created sharded asset subdirectories
+	 * (e.g. assets/img/ and assets/img/{hh}/) so servers with Options +Indexes never list files.
+	 */
+	public static function ensureAssetDirGuard( string $dir ): void {
+		$silence = "<?php // Silence is golden.\n";
+		if ( is_dir( $dir ) && ! file_exists( $dir . '/index.php' ) ) {
+			@file_put_contents( $dir . '/index.php', $silence );
+		}
+		$imgRoot = self::root() . 'assets/img';
+		if ( is_dir( $imgRoot ) && ! file_exists( $imgRoot . '/index.php' ) ) {
+			@file_put_contents( $imgRoot . '/index.php', $silence );
+		}
 	}
 
 	/**

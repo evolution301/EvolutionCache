@@ -304,15 +304,37 @@ final class KeyNormalizer {
 
 	/**
 	 * Match path against user-configured exclusion lines (prefix or #regex#).
-	 * Checks both full path and home_base-stripped path for subdirectory installs.
+	 * Checks full path, home_base-stripped path (subdirectory installs), and
+	 * language-prefix-stripped path (for prefix rules like /cart, /checkout, /my-account
+	 * on multilingual sites such as /ar/checkout/ or /es/cart/).
 	 *
-	 * @param string   $path     Normalized URL path.
-	 * @param string[] $excludes Exclusion rules.
-	 * @param string   $homeBase Normalized home base path ('' or '/subblog').
+	 * @param string   $path         Normalized URL path.
+	 * @param string[] $excludes     Exclusion rules.
+	 * @param string   $homeBase     Normalized home base path ('' or '/subblog').
+	 * @param string[] $langPrefixes Optional configured language directory slugs (e.g. ['ar','es']).
 	 */
-	public static function isPathExcluded( string $path, array $excludes, string $homeBase = '' ): bool {
-		$normPath = self::collapseSlashDotSegments( $path );
-		$relPath  = self::stripHomeBase( $normPath, $homeBase );
+	public static function isPathExcluded( string $path, array $excludes, string $homeBase = '', array $langPrefixes = array() ): bool {
+		$normPath     = self::collapseSlashDotSegments( $path );
+		$relPath      = self::stripHomeBase( $normPath, $homeBase );
+		$langStripped = '';
+		if ( ! empty( $langPrefixes ) && '/' !== $relPath ) {
+			$lowerRel = strtolower( $relPath );
+			foreach ( $langPrefixes as $slug ) {
+				if ( ! is_string( $slug ) || '' === $slug ) {
+					continue;
+				}
+				$s = '/' . trim( strtolower( $slug ), '/' );
+				if ( $lowerRel === $s ) {
+					$langStripped = '/';
+					break;
+				}
+				if ( 0 === strpos( $lowerRel, $s . '/' ) ) {
+					$langStripped = substr( $relPath, strlen( $s ) );
+					break;
+				}
+			}
+		}
+
 		foreach ( $excludes as $ex ) {
 			if ( ! is_string( $ex ) || '' === $ex ) {
 				continue;
@@ -324,7 +346,10 @@ final class KeyNormalizer {
 				if ( $relPath !== $normPath && 1 === @preg_match( $ex, $relPath ) ) {
 					return true;
 				}
-			} elseif ( 0 === strpos( $normPath, $ex ) || ( $relPath !== $normPath && 0 === strpos( $relPath, $ex ) ) ) {
+			} elseif ( 0 === strpos( $normPath, $ex )
+				|| ( $relPath !== $normPath && 0 === strpos( $relPath, $ex ) )
+				|| ( '' !== $langStripped && '/' !== $ex && 0 === strpos( $langStripped, $ex ) )
+			) {
 				return true;
 			}
 		}

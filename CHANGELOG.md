@@ -3,6 +3,36 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.1.9] - 2026-12-05
+
+### Fixed / 修复
+- **Scoped Lifecycle Replay & Zero-Double-Init Runtime (`Opt\Js`)**:
+  - Removed global `document.dispatchEvent(DOMContentLoaded / readystatechange)` and `window.dispatchEvent(load / pageshow)` broadcasts in `ec-delay-rt` that previously caused already-executed non-delayed and `defer` scripts (without `{once:true}`) to initialize twice and double-bind menu/toggle/lightbox handlers. All 4 lifecycle events (including chained `window.addEventListener('load', ...)` registered inside a delayed `DOMContentLoaded` callback, spec-compliant `PageTransitionEvent` for `pageshow`, plus newly assigned `window.onload` / `document.onreadystatechange`) are now captured and invoked strictly for delayed scripts executed during `step()`.
+  - Preserved `integrity` and `referrerpolicy` on `<link rel="preload" / "modulepreload">` hints, preserved CSP `nonce` via `o.nonce` IDL property in `mk(o)`, guarded detached `<script>` nodes from stalling `step()`, respected `ev.defaultPrevented` in capture handlers, and skipped capture blocking on TranslatePress switchers and live inline-powered menu/modal controls.
+  - Added `script_loader_tag` + `wp_inline_script_attributes` handle recognition (`Opt\Js::tagScriptHandle()` / `tagInlineScriptAttrs()`, opaque internal `data-ec-h` markers stripped cleanly in `Opt\Js::process()` and fail-open in `HtmlPipeline`) so WP Hide / handle-obfuscated TranslatePress (`trp-frontend-language-switcher` / `trp-*`), header/menu, and lightbox/modal/slider scripts (plus their obfuscated `*-js-extra`/`*-js-before`/`*-js-after` blocks and original `wp_scripts()` paths) reliably promote to `defer` with accurate runtime bypass flags while rejecting jQuery/Elementor/CDN dependents and preserving synchronous `-js-after` order.
+  - Added multi-script transitive inline dependency closure (`Opt\Js::analyzeScriptPlan()` with full O(N) JS comment/string/RegExp-literal lexer, multi-declarator `var/let/const`, ternary & `async`/ref `[onclick]` support, and function-parameter collision filtering) so any sibling zero-dependency non-analytics inline `<script>` (`<=16KB`) defining globals/functions referenced by a kept inline script (e.g. `evcOpenCase -> evcLoadCases -> ...`) stays live automatically.
+  - Added passive `scroll` wake (`window.scrollY > 40`, idle at `scrollY=0` for Lighthouse 0ms TBT) in `ec-delay-rt` and extended `isZeroDepInteractiveInline()` to preserve compact (`<=12KB`) zero-dep pure-DOM UI renderers (`addEventListener('click')` + `createElement`/`appendChild`/`innerHTML`/`insertAdjacentHTML` without fetches/iframes/analytics).
+- **Dynamic `img.src` Swap Guard, Reset-Safe `<picture>` Specificity, Non-Pixel Dimensions & Modern CSS Expansion (`Opt\Images` + `Opt\Css`)**:
+  - Added `<script id="ec-pic-rt" data-ec-keep>` (`MutationObserver` with `attributeOldValue` guard on `picture.ec-pic > img` `src`/`srcset` mutations) to drop stale `<source>` siblings immediately whenever JS swaps `img.src` (mega-menu previews, WooCommerce variations, color swatches), skipped `<picture>` wrapping (and unnecessary variant queueing) inside `<header>`/`<nav>`, logos, and fragile menu/gallery containers.
+  - Added `picture:where(.ec-pic){display:contents}` `(0,0,1)` alongside `:where(picture.ec-pic)` so global resets (`picture{display:block}`) no longer override `display:contents` while contextual author rules (`.card picture`, `figure picture`) still win.
+  - Added strict pixel-dimension parsing so `width="100%"` / `width="1em"` are never corrupted to `width="100" height="..."`, rejected as tracking pixels, or disqualified from LCP.
+  - Expanded `Css::expandDirectImgSelectors()` to properly map `> img:first-child` / `> img.cls:first-child` / `:nth-child(...)`, `> img + .cap` / `> img:first-child + .cap`, and `:has(> img)` / `:has(> img:first-child)` / `:has(> img + .cap)`.
+  - Added CSP & cache-race `onload` resilience (`data-ec-media` + `#ec-css-rt` watcher) on deferred `media="print"` stylesheets so styles activate reliably even when `script-src-attr` blocks inline `onload=""`.
+- **Bidirectional RTL & LTR Cascade Integrity (`Opt\CssSplitter`)**:
+  - Replaced one-way RTL hoisting with a full fixed-point bidirectional collision-key closure across both top-level rules and nested `@media`/`@supports`/`@container` blocks, full `:where()`/`:is()` selector expansion (fixing `.rtl :where(.card)` inversion), and compound subject key decomposition (`div.card` / `.card.featured` <-> `.card`).
+- **256-Bucket Sharded Image Assets, Canonical Variant IDs & Anti-Loop Scanner (`CacheStore` + `Opt\ImageQueue`)**:
+  - Sharded generated `img-<20hex>-*` assets into `assets/img/{hh}/` (256 buckets with `index.php` directory-listing guards and transparent fallback to legacy flat `assets/` files on upgrade) to eliminate flat-directory inode bloat on large sites.
+  - Unified variant hashing via `ImageQueue::canonicalVariantId()` across scheme, root-relative paths, `?ver=` queries, and WP Hide / theme path aliases so identical local files produce one variant set.
+  - Added disk-truth verification in `discoverUploads()`, raised `done` cap to 20,000, and increased `SCAN_TTL_SECONDS` to 6h to permanently eliminate hourly re-enqueue loops.
+- **Non-Destructive Upgrade, Legacy Settings Diffing & Multilingual Checkout Exclusion (`feathercache.php`, `Admin.php`, `KeyNormalizer.php`, `CacheRules.php`, `advanced-cache.php`)**:
+  - Guarded `Plugin::upgrade()` and `Plugin::activate()` with `Admin::$suppressAutoFlush` so programmatic migrations never trigger unintended full cache flushes in real WordPress.
+  - Normalized `Admin::onSettingsUpdated()` diffs against `Options::defaults()` and typed bool/int values so legacy installs missing newly added keys never suffer false-positive full flushes when saving unrelated settings.
+  - Extended prefix `exclude_urls` matching (e.g. `/cart`, `/checkout`, `/my-account`) to language-prefixed URLs (`/ar/checkout/`, `/es/cart/`) in both `KeyNormalizer` and `advanced-cache.php`.
+- **Non-LiteSpeed Orphan Cleanup, Embed Aspect-Ratio, Section Safety & Password-Protected Bypass (`ServerBridge`, `Dropin`, `Opt\Embeds`, `Opt\Sections`, `CacheRules`)**:
+  - Persisted HTTP-detected `is_ls` in `config.json` so CLI/Cron purges skip `.ls-purge-pending` on verified non-LiteSpeed servers and `maybeFlushPendingPurge()` self-heals any orphaned file.
+  - Fixed percentage iframe dimensions (`width="100%" height="400"`) in `Opt\Embeds` producing distorted `aspect-ratio:100/400`.
+  - Hardened `Opt\Sections::UNSAFE_SECTION_PATTERN` against `<video>`, `<iframe>`, `data-full`, `overflow:visible`, and interactive slider/carousel/dropdown/luxury-grid containers; bypassed frontend optimization for `wp-postpass_` password-protected sessions in `CacheRules`.
+
 ## [2.1.8] - 2026-12-05
 
 ### Fixed / 修复

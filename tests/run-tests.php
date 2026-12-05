@@ -67,6 +67,26 @@ require_once FEATHERCACHE_DIR . 'includes/Admin.php';
 
 $pass = 0;
 $fail = 0;
+function fc_run_subproc( string $cmd, array &$outLines = array(), int &$rc = 0 ): string {
+	$outLines = array();
+	$rc       = 1;
+	$desc     = array( 0 => array( 'pipe', 'r' ), 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) );
+	$proc     = @proc_open( $cmd, $desc, $pipes );
+	if ( ! is_resource( $proc ) ) {
+		return '';
+	}
+	@fclose( $pipes[0] );
+	$out = (string) stream_get_contents( $pipes[1] );
+	$err = (string) stream_get_contents( $pipes[2] );
+	@fclose( $pipes[1] );
+	@fclose( $pipes[2] );
+	$rc       = (int) proc_close( $proc );
+	$combined = '' !== $err ? ( $out . ( '' !== $out ? "
+" : '' ) . $err ) : $out;
+	$outLines = '' === $combined ? array() : preg_split( '/\r\n|\r|\n/', rtrim( $combined, "\r\n" ) );
+	return $out;
+}
+
 function check( string $name, bool $cond ): void {
 	global $pass, $fail;
 	if ( $cond ) {
@@ -144,7 +164,7 @@ file_put_contents(
 /* ================================================================== */
 
 $defs = \FeatherCache\Options::defaults();
-check( 'options: version is 2.1.8', '2.1.8' === FEATHERCACHE_VERSION );
+check( 'options: version is 2.1.9', '2.1.9' === FEATHERCACHE_VERSION );
 check( 'options: default cache_ttl is 86400 (24h)', 86400 === (int) $defs['cache_ttl'] );
 check( 'options: default js_delay_timeout is 12000', 12000 === (int) $defs['js_delay_timeout'] );
 check( 'options: default cache_swr is 86400', 86400 === (int) $defs['cache_swr'] );
@@ -2892,7 +2912,7 @@ $gap09ScriptPath = __DIR__ . '/tmp/gap09-check.cjs';
 file_put_contents( $gap09ScriptPath, $gap09ProbeJs );
 $gap09Out = array();
 $gap09Rc  = 0;
-@exec( 'node ' . escapeshellarg( $gap09ScriptPath ) . ' ' . escapeshellarg( __DIR__ . '/../includes/Assets/admin.js' ) . ' 2>&1', $gap09Out, $gap09Rc );
+fc_run_subproc( 'node ' . escapeshellarg( $gap09ScriptPath ) . ' ' . escapeshellarg( __DIR__ . '/../includes/Assets/admin.js' ) . ' 2>&1', $gap09Out, $gap09Rc );
 @unlink( $gap09ScriptPath );
 $gap09NodeOk = ( 0 === $gap09Rc && false !== strpos( implode( "\n", $gap09Out ), 'NODE_GAP09_OK' ) );
 check(
@@ -2963,7 +2983,7 @@ echo wp_json_encode( array(
 PHP;
 $gap12ScriptPath = __DIR__ . '/tmp/gap12-cli-check.php';
 file_put_contents( $gap12ScriptPath, $gap12ChildCode );
-$gap12Raw = @shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $gap12ScriptPath ) );
+$gap12Raw = fc_run_subproc( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $gap12ScriptPath ) );
 @unlink( $gap12ScriptPath );
 @unlink( \FeatherCache\CacheStore::root() . 'warmer-queue.json' );
 $gap12Res = is_string( $gap12Raw ) ? json_decode( $gap12Raw, true ) : null;
@@ -3283,7 +3303,7 @@ echo wp_json_encode( $out );
 PHP;
 $v21SubPath = __DIR__ . '/tmp/v21-warmer-sub.php';
 file_put_contents( $v21SubPath, $v21SubCode );
-$v21SubRaw = @shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $v21SubPath ) );
+$v21SubRaw = fc_run_subproc( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $v21SubPath ) );
 @unlink( $v21SubPath );
 $v21SubRes = is_string( $v21SubRaw ) ? json_decode( $v21SubRaw, true ) : null;
 check(
@@ -3480,7 +3500,7 @@ echo wp_json_encode( array(
 PHP;
 $upgSubPath = __DIR__ . '/tmp/v21-upgrade-sub.php';
 file_put_contents( $upgSubPath, $upgSubCode );
-$upgSubRaw = @shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $upgSubPath ) );
+$upgSubRaw = fc_run_subproc( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $upgSubPath ) );
 @unlink( $upgSubPath );
 $upgRes = is_string( $upgSubRaw ) ? json_decode( $upgSubRaw, true ) : null;
 check(
@@ -3614,7 +3634,7 @@ echo wp_json_encode( array(
 PHP;
 $upg212Path = __DIR__ . '/tmp/v212-upgrade-sub.php';
 file_put_contents( $upg212Path, $upg212Code );
-$upg212Raw = @shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $upg212Path ) );
+$upg212Raw = fc_run_subproc( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $upg212Path ) );
 @unlink( $upg212Path );
 $upg212Res = is_string( $upg212Raw ) ? json_decode( $upg212Raw, true ) : null;
 check(
@@ -3891,7 +3911,7 @@ PHP;
 $upg213Path = __DIR__ . '/tmp/upg213_sub.php';
 @mkdir( dirname( $upg213Path ), 0755, true );
 file_put_contents( $upg213Path, $upg213Code );
-$upg213Raw = @shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $upg213Path ) );
+$upg213Raw = fc_run_subproc( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $upg213Path ) );
 @unlink( $upg213Path );
 $upg213Res = is_string( $upg213Raw ) ? json_decode( $upg213Raw, true ) : null;
 check(
@@ -3973,6 +3993,669 @@ check(
 	&& 1 === preg_match( '#<script defer id="evg-blog-load-more-js" src=#', $v218Out )
 	&& 1 === preg_match( '#<script>\(function\(\)\{var grid=document\.getElementById\("evc-proj-grid"#', $v218Out )
 	&& false !== strpos( $v218Out, '[data-full],.egc-team-card' )
+);
+
+/* ================================================================== */
+/* 20. v2.1.9 Deep Audit Bug Fixes & Universal Production Hardening   */
+/* ================================================================== */
+
+// 20.1 Opt\Js: NO global DOMContentLoaded/load/pageshow re-dispatch (prevents double-init of non-delayed scripts),
+// scoped lifecycle replay, integrity/referrerpolicy preload, detached node guard, and TRP live click bypass.
+$v219JsHtml = '<!DOCTYPE html><html><head></head><body>'
+	. '<div class="trp-shortcode-switcher__wrapper"><a href="#">EN</a></div>'
+	. '<script defer id="child-theme-site-header-boot-js" src="https://example.test/x/tc/assets/hdr1"></script>'
+	. '<script src="https://cdn.example.net/tracker.js" integrity="sha384-abc" referrerpolicy="no-referrer"></script>'
+	. '</body></html>';
+$v219JsOut = \FeatherCache\Opt\Js::process( $v219JsHtml, array( 'js_mode' => 'delay', 'js_delay_timeout' => 12000, 'js_delay_exclude' => '' ) );
+check(
+	'v2.1.9/js: removes global DOMContentLoaded/load/pageshow dispatchEvent, scopes readystatechange/pageshow/onload, keeps integrity+referrerpolicy preload, guards detached scripts & skips live TRP capture',
+	false === strpos( $v219JsOut, 'd.dispatchEvent(e1)' )
+	&& false === strpos( $v219JsOut, 'w.dispatchEvent(e2)' )
+	&& false === strpos( $v219JsOut, 'w.dispatchEvent(new Event("pageshow"))' )
+	&& false !== strpos( $v219JsOut, 't==="readystatechange"' )
+	&& false !== strpos( $v219JsOut, 't==="pageshow"' )
+	&& false !== strpos( $v219JsOut, 'w.onload!==pOl' )
+	&& false !== strpos( $v219JsOut, 'getAttribute("integrity")' )
+	&& false !== strpos( $v219JsOut, 'getAttribute("referrerpolicy")' )
+	&& false !== strpos( $v219JsOut, '!o||!o.isConnected' )
+	&& false !== strpos( $v219JsOut, 'ev.defaultPrevented' )
+	&& false !== strpos( $v219JsOut, 'if(t.closest(".trp-shortcode-switcher__wrapper' )
+);
+
+// 20.2 Opt\Images: header/nav & dynamic preview skip, ec-pic-rt MutationObserver guard,
+// picture:where(.ec-pic) specificity against resets, and width="100%" / "1em" non-pixel safety.
+$v219ImgPath = WP_CONTENT_DIR . '/uploads/2026/08/v219-banner.png';
+file_put_contents( $v219ImgPath, fc_make_png( 1400, 900 ) . str_repeat( "\x00", 5000 ) );
+$v219ImgUrl = $home . '/wp-content/uploads/2026/08/v219-banner.png';
+$v219ImgId  = \FeatherCache\Opt\ImageQueue::canonicalVariantId( $v219ImgUrl, $v219ImgPath, (int) filesize( $v219ImgPath ), (string) filemtime( $v219ImgPath ) );
+\FeatherCache\CacheStore::putAsset( 'img-' . $v219ImgId . '-768w.webp', 'RIFF1234WEBPVP8 ' );
+\FeatherCache\Opt\ImageQueue::resetRuntimeCache();
+
+$v219ImgHtml = '<!DOCTYPE html><html><head><meta charset="UTF-8"><style>picture{display:block}</style></head><body>'
+	. '<header><img id="productPreviewImg" src="' . $v219ImgUrl . '" width="400" height="300">'
+	. '<img class="site-logo" src="' . $v219ImgUrl . '" width="280" height="60"></header>'
+	. '<main>'
+	. '<section><img id="pct-hero" src="' . $v219ImgUrl . '" width="100%" alt="Hero"></section>'
+	. '<section><img id="em-icon" src="' . $v219ImgUrl . '" width="1em" alt="Icon">'
+	. '<img id="wc-zoom" data-large_image="' . $v219ImgUrl . '" src="' . $v219ImgUrl . '" width="800" height="600"></section>'
+	. '</main></body></html>';
+$v219ImgOut = \FeatherCache\Opt\Images::process( $v219ImgHtml, \FeatherCache\Options::defaults() );
+check(
+	'v2.1.9/images: skips <picture> in <header>/logos/data-large_image, emits ec-pic-rt MutationObserver + picture:where(.ec-pic), and preserves width="100%" & "1em" cleanly',
+	0 === preg_match( '#<picture[^>]*>[^<]*(?:<source[^>]*>)*<img\b[^>]*id="(?:productPreviewImg|wc-zoom)"#i', $v219ImgOut )
+	&& 0 === preg_match( '#<picture[^>]*>[^<]*(?:<source[^>]*>)*<img\b[^>]*class="site-logo"#i', $v219ImgOut )
+	&& 1 === preg_match( '#<picture class="ec-pic"><source type="image/webp"[^>]*><img\b[^>]*id="pct-hero"[^>]*width="100%"[^>]*fetchpriority="high"#i', $v219ImgOut )
+	&& 0 === preg_match( '#id="pct-hero"[^>]*width="100"#i', $v219ImgOut )
+	&& false !== strpos( $v219ImgOut, 'picture:where(.ec-pic){display:contents}' )
+	&& false !== strpos( $v219ImgOut, 'id="ec-pic-rt"' )
+	&& 1 === preg_match( '#<img\b[^>]*id="em-icon"[^>]*width="1em"#i', $v219ImgOut )
+);
+
+// 20.3 Opt\Css: expandDirectImgSelectors handles > img:first-child, > img + .cap, and :has(> img).
+$v219CssDoc = '<!DOCTYPE html><html><head><style>'
+	. '.card > img:first-child{border-radius:8px}'
+	. '.box > img + .cap{margin-top:8px}'
+	. '.wrap:has(> img){display:grid}'
+	. '</style></head><body><main><div class="card"><img src="/a.jpg"></div></main></body></html>';
+$v219CssOut = \FeatherCache\Opt\Css::process( $v219CssDoc, \FeatherCache\Options::defaults() );
+check(
+	'v2.1.9/css: expandDirectImgSelectors maps > img:first-child -> > picture:first-child > img, > img + .cap -> > picture + .cap, and :has(> img) -> :has(> picture > img)',
+	false !== strpos( $v219CssOut, '.card>picture:first-child>img' )
+	&& false === strpos( $v219CssOut, 'picture>img:first-child' )
+	&& false !== strpos( $v219CssOut, '.box>picture+.cap' )
+	&& false === strpos( $v219CssOut, 'picture>img+.cap' )
+	&& false !== strpos( $v219CssOut, '.wrap:has(> picture > img)' )
+);
+
+// 20.4 Opt\CssSplitter: prevents RTL cascade inversion (.grid .card vs .rtl .card) and bidirectional LTR / :where() collision inversion.
+$v219RtlHtml = '<!DOCTYPE html><html lang="ar" dir="rtl"><body class="rtl"><section class="hero"><h1>Hero</h1></section>'
+	. '<section class="s2"><p>Mid</p></section><section class="s3"><div class="grid"><div class="card">Below</div></div></section></body></html>';
+$v219RtlCtx  = \FeatherCache\Html\HtmlContext::analyze( $v219RtlHtml );
+$v219RtlCss  = '.hero{color:#111}.grid .card{margin-left:20px;text-align:left}.rtl .card{margin-left:0;text-align:right}'
+	. str_repeat( '.unused-below-xyz{padding:4px;margin:2px}', 80 );
+$v219RtlSplit = \FeatherCache\Opt\CssSplitter::splitStylesheet( $v219RtlCss, $v219RtlCtx, 20480 );
+$v219RtlInCrit = false !== strpos( $v219RtlSplit['critical'], '.rtl .card' );
+$v219LtrInNc   = false !== strpos( $v219RtlSplit['non_critical'], '.grid .card' );
+check(
+	'v2.1.9/cssSplitter: RTL split NEVER hoists below-fold .rtl .card into critical ahead of non-critical .grid .card',
+	$v219RtlSplit['ok']
+	&& ! ( $v219RtlInCrit && $v219LtrInNc )
+	&& false !== strpos( $v219RtlSplit['non_critical'], '.grid .card' )
+	&& false !== strpos( $v219RtlSplit['non_critical'], '.rtl .card' )
+	&& strpos( $v219RtlSplit['non_critical'], '.grid .card' ) < strpos( $v219RtlSplit['non_critical'], '.rtl .card' )
+);
+
+$v219LtrHtml = '<!DOCTYPE html><html><body><section class="hero"><div class="card">ATF</div></section>'
+	. '<section class="s2"></section><section class="s3"><div class="footer"><div class="card">B</div></div></section></body></html>';
+$v219LtrCtx  = \FeatherCache\Html\HtmlContext::analyze( $v219LtrHtml );
+$v219LtrCss  = '.footer .card{background:gray}:where(.card){border:1px solid #ccc}.hero .card{background:blue}'
+	. str_repeat( '.unused-pad-ltr{color:red;margin:1px}', 80 );
+$v219LtrSplit = \FeatherCache\Opt\CssSplitter::splitStylesheet( $v219LtrCss, $v219LtrCtx, 20480 );
+check(
+	'v2.1.9/cssSplitter: bidirectional collision closure promotes earlier .footer .card & :where(.card) ahead of later critical .hero .card in original order',
+	$v219LtrSplit['ok']
+	&& false !== strpos( $v219LtrSplit['critical'], '.footer .card' )
+	&& false !== strpos( $v219LtrSplit['critical'], ':where(.card)' )
+	&& false !== strpos( $v219LtrSplit['critical'], '.hero .card' )
+	&& false === strpos( $v219LtrSplit['non_critical'], '.footer .card' )
+	&& strpos( $v219LtrSplit['critical'], '.footer .card' ) < strpos( $v219LtrSplit['critical'], '.hero .card' )
+);
+
+// 20.5 CacheStore + Opt\ImageQueue: 256-bucket assets/img/{hh}/ sharding, legacy flat fallback,
+// canonical URL deduplication (?ver=, http://, root-relative), and disk-truth anti-loop.
+$v219ShardPath = \FeatherCache\CacheStore::assetPath( 'img-' . $v219ImgId . '-768w.webp' );
+$v219ShardSub  = substr( $v219ImgId, 0, 2 );
+$v219IdHttp    = \FeatherCache\Opt\ImageQueue::canonicalVariantId( 'http://example.test/wp-content/uploads/2026/08/v219-banner.png', $v219ImgPath, (int) filesize( $v219ImgPath ), (string) filemtime( $v219ImgPath ) );
+$v219IdRel     = \FeatherCache\Opt\ImageQueue::canonicalVariantId( '/wp-content/uploads/2026/08/v219-banner.png?ver=42', $v219ImgPath, (int) filesize( $v219ImgPath ), (string) filemtime( $v219ImgPath ) );
+// Place a legacy flat 480w variant directly in assets/ and verify lookupVariants finds it seamlessly!
+$v219LegacyFlat = \FeatherCache\CacheStore::root() . 'assets/img-' . $v219ImgId . '-480w.webp';
+file_put_contents( $v219LegacyFlat, 'RIFF1234WEBPVP8 ' );
+\FeatherCache\Opt\ImageQueue::resetRuntimeCache();
+$v219LookupVars = \FeatherCache\Opt\ImageQueue::lookupVariants( '/wp-content/uploads/2026/08/v219-banner.png?v=1', $v219ImgPath, 1400, true );
+@unlink( $v219LegacyFlat );
+check(
+	'v2.1.9/imgQueue: shards img-* into assets/img/{hh}/, unifies canonicalVariantId across http/relative/?ver=, and reads legacy flat variants transparently',
+	false !== strpos( str_replace( '\\', '/', $v219ShardPath ), '/assets/img/' . $v219ShardSub . '/img-' . $v219ImgId . '-768w.webp' )
+	&& $v219ImgId === $v219IdHttp
+	&& $v219ImgId === $v219IdRel
+	&& isset( $v219LookupVars['webp'][768], $v219LookupVars['webp'][480] )
+	&& false !== strpos( $v219LookupVars['webp'][768], '/assets/img/' . $v219ShardSub . '/' )
+);
+
+// Anti-loop disk-truth check: even if an image's ID is evicted from $queue['done'], discoverUploads() does NOT re-enqueue when all variants exist on disk.
+if ( \FeatherCache\Opt\ImageQueue::supportsFormat( 'webp' ) ) {
+	$v219LoopFile = WP_CONTENT_DIR . '/uploads/2026/08/v219-noloop.png';
+	file_put_contents( $v219LoopFile, fc_make_png( 500, 400 ) . str_repeat( "\x00", 5000 ) );
+	$v219LoopUrl = $home . '/wp-content/uploads/2026/08/v219-noloop.png';
+	$v219LoopId  = \FeatherCache\Opt\ImageQueue::canonicalVariantId( $v219LoopUrl, $v219LoopFile, (int) filesize( $v219LoopFile ), (string) filemtime( $v219LoopFile ) );
+	foreach ( \FeatherCache\Opt\ImageQueue::targetWidths( 500, true ) as $tw ) {
+		\FeatherCache\CacheStore::putAsset( 'img-' . $v219LoopId . '-' . $tw . 'w.webp', 'RIFF1234WEBPVP8 ' );
+		if ( \FeatherCache\Opt\ImageQueue::supportsFormat( 'avif' ) ) {
+			\FeatherCache\CacheStore::putAsset( 'img-' . $v219LoopId . '-' . $tw . 'w.avif', "\x00\x00\x00\x1cftypavif" . str_repeat( "\x00", 16 ) );
+		}
+	}
+	@unlink( \FeatherCache\CacheStore::root() . '.img-queue.json' );
+	\FeatherCache\Opt\ImageQueue::resetRuntimeCache();
+	\FeatherCache\Opt\ImageQueue::discoverUploads( 600, 250, true );
+	$v219QAfter = json_decode( (string) @file_get_contents( \FeatherCache\CacheStore::root() . '.img-queue.json' ), true );
+	@unlink( $v219LoopFile );
+	check(
+		'v2.1.9/imgQueue: discoverUploads() skips already-transcoded images on disk even when evicted from done map (kills infinite re-enqueue loop)',
+		is_array( $v219QAfter )
+		&& ! isset( $v219QAfter['items'][ $v219LoopId ] )
+		&& isset( $v219QAfter['done'][ $v219LoopId ] )
+	);
+}
+@unlink( $v219ImgPath );
+
+// 20.6 Admin::onSettingsUpdated legacy missing-key diff + Plugin::upgrade() auto-flush suppression.
+\FeatherCache\CacheStore::writePage( 'https://example.test/v219-legacy-diff/', '<html><body>KEEP</body></html>', 3600, false );
+$v219KeepPath = \FeatherCache\CacheStore::pagePath( false, 'https://example.test/v219-legacy-diff/', false );
+$v219LegacyOld = array( 'page_cache' => '1', 'warmer_limit' => '150' ); // Missing newly added default keys + stringified legacy ints.
+$v219FullNew   = array_merge( \FeatherCache\Options::defaults(), array( 'warmer_limit' => 250 ) );
+\FeatherCache\Admin::onSettingsUpdated( $v219LegacyOld, $v219FullNew );
+$v219KeptAfterLegacyDiff = is_file( $v219KeepPath );
+\FeatherCache\Admin::$suppressAutoFlush = true;
+\FeatherCache\Admin::onSettingsUpdated( \FeatherCache\Options::defaults(), array_merge( \FeatherCache\Options::defaults(), array( 'cache_ttl' => 86400 ) ) );
+\FeatherCache\Admin::$suppressAutoFlush = false;
+check(
+	'v2.1.9/admin: legacy missing-key + string-int diff does NOT falsely flush cache, and $suppressAutoFlush guards upgrade migrations',
+	$v219KeptAfterLegacyDiff && is_file( $v219KeepPath )
+);
+
+// 20.7 ServerBridge: non-LiteSpeed HTTP self-heals orphaned .ls-purge-pending and known non-LS skips pending file in CLI/Cron.
+$v219LsPending = \FeatherCache\CacheStore::root() . \FeatherCache\ServerBridge::PENDING_FILE;
+file_put_contents( $v219LsPending, "tag=ec_all\n" );
+unset( $_SERVER['X-LSCACHE'], $_SERVER['LITESPEED_SERVER_TYPE'], $_SERVER['SERVER_SOFTWARE'] );
+\FeatherCache\ServerBridge::maybeFlushPendingPurge();
+check(
+	'v2.1.9/serverBridge: non-LiteSpeed HTTP maybeFlushPendingPurge() self-heals orphaned .ls-purge-pending',
+	! file_exists( $v219LsPending )
+);
+
+// 20.8 Embeds percentage width safety + Sections video/iframe/overflow:visible/luxury-grid protection + CacheRules wp-postpass bypass.
+$v219EmbHtml = '<html><body><iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ" width="100%" height="400" title="Demo"></iframe></body></html>';
+$v219EmbOut  = \FeatherCache\Opt\Embeds::process( $v219EmbHtml, \FeatherCache\Options::defaults() );
+$v219SecHtml = '<html><body><main><section id="s-hero"><h1>H</h1><p>' . str_repeat( 'a', 900 ) . '</p></section>'
+	. '<section id="evergo-luxury-grid"><p>' . str_repeat( 'b', 900 ) . '</p></section>'
+	. '<section id="s-vid"><video src="/a.mp4"></video></section>'
+	. '<section id="s-ov" style="overflow: visible"><p>' . str_repeat( 'c', 900 ) . '</p></section>'
+	. '<section id="s-ok"><p>' . str_repeat( 'd', 900 ) . '</p></section></main></body></html>';
+$v219SecOut = \FeatherCache\Opt\Sections::process( $v219SecHtml, \FeatherCache\Options::defaults() );
+$_SERVER['REQUEST_URI'] = '/protected-post/';
+$_COOKIE                = array( 'wp-postpass_abc123' => 'hashval' );
+$v219PassOpt            = \FeatherCache\CacheRules::isOptimizableRequest( \FeatherCache\Options::defaults() );
+$_COOKIE                = array();
+check(
+	'v2.1.9/misc: Embeds skips percentage aspect-ratio, Sections skips luxury-grid/video/overflow:visible, CacheRules bypasses wp-postpass_',
+	false !== strpos( $v219EmbOut, 'class="ec-facade"' )
+	&& false === strpos( $v219EmbOut, 'aspect-ratio:100/400' )
+	&& 0 === preg_match( '#<section\b[^>]*id="(?:evergo-luxury-grid|s-vid|s-ov)"[^>]*ec-cv#i', $v219SecOut )
+	&& 1 === preg_match( '#<section\b[^>]*id="s-ok"[^>]*ec-cv#i', $v219SecOut )
+	&& false === $v219PassOpt
+);
+
+// 20.9 Deep-review CssSplitter cascade integrity: .rtl :where(.card), compound selector (.card.featured vs .card),
+// and Pass-2 fixed-point closure across @media containers.
+$v219WhereRtlCss   = '.hero{color:#111}.rtl :where(.card){text-align:right}.grid .card{text-align:left}' . str_repeat( '.pad-w{margin:1px}', 100 );
+$v219WhereRtlSplit = \FeatherCache\Opt\CssSplitter::splitStylesheet( $v219WhereRtlCss, $v219RtlCtx, 20480 );
+$v219CompCss       = '.card.featured{background:gray}.hero .card{background:blue}' . str_repeat( '.pad-c{margin:1px}', 100 );
+$v219CompSplit     = \FeatherCache\Opt\CssSplitter::splitStylesheet( $v219CompCss, $v219LtrCtx, 20480 );
+$v219MediaHtml     = '<!DOCTYPE html><html><body><section class="hero"><h1>H</h1></section><section class="s2"></section><section class="s3"><div class="foo">F</div><div class="bar">B</div></section></body></html>';
+$v219MediaCtx      = \FeatherCache\Html\HtmlContext::analyze( $v219MediaHtml );
+$v219MediaCss      = '.foo{color:red}@media (max-width:768px){.bar,.foo{color:blue}}.hero,.bar{color:green}' . str_repeat( '.pad-m{margin:1px}', 100 );
+$v219MediaSplit    = \FeatherCache\Opt\CssSplitter::splitStylesheet( $v219MediaCss, $v219MediaCtx, 20480 );
+check(
+	'v2.1.9/cssSplitter-deep: .rtl :where(.card) never splits ahead of .grid .card, compound .card.featured collides with .card, and @media closure prevents Pass-3 inversion',
+	$v219WhereRtlSplit['ok']
+	&& false === strpos( $v219WhereRtlSplit['critical'], '.rtl :where(.card)' )
+	&& false !== strpos( $v219WhereRtlSplit['non_critical'], '.rtl :where(.card)' )
+	&& false !== strpos( $v219WhereRtlSplit['non_critical'], '.grid .card' )
+	&& $v219CompSplit['ok']
+	&& false !== strpos( $v219CompSplit['critical'], '.card.featured' )
+	&& false === strpos( $v219CompSplit['non_critical'], '.card.featured' )
+	&& $v219MediaSplit['ok']
+	&& false !== strpos( $v219MediaSplit['critical'], '.foo{color:red}' )
+	&& false !== strpos( $v219MediaSplit['critical'], '.bar,.foo{color:blue}' )
+	&& false === strpos( $v219MediaSplit['non_critical'], '.foo{color:red}' )
+);
+
+// 20.10 Deep-review Css: CSP onload resilience (data-ec-media + ec-css-rt) and :has(> img:first-child) / :has(> img + .cap) / > img.thumb:first-child / > img:first-child + .cap.
+$v219CssDeepDoc = '<!DOCTYPE html><html><head>'
+	. '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">'
+	. '<style>.wrap:has(> img:first-child){display:grid}.wrap2:has(> img + .cap){display:flex}.card > img.thumb:first-child{border-radius:8px}.card2 > img:first-child + .cap{margin:4px}</style>'
+	. '</head><body><main><div class="card"><img src="/a.jpg"></div></main></body></html>';
+$v219CssDeepOut = \FeatherCache\Opt\Css::process( $v219CssDeepDoc, \FeatherCache\Options::defaults() );
+check(
+	'v2.1.9/css-deep: emits CSP-resilient data-ec-media + ec-css-rt watcher and expands :has(> img:first-child), :has(> img + .cap), > img.thumb:first-child, and > img:first-child + .cap cleanly',
+	false !== strpos( $v219CssDeepOut, 'data-ec-media="all"' )
+	&& false !== strpos( $v219CssDeepOut, 'id="ec-css-rt"' )
+	&& false !== strpos( $v219CssDeepOut, '.wrap:has(> picture:first-child > img)' )
+	&& false === strpos( $v219CssDeepOut, '.wrap:has(> picture > img:first-child)' )
+	&& false !== strpos( $v219CssDeepOut, '.wrap2:has(> picture + .cap)' )
+	&& false === strpos( $v219CssDeepOut, '.wrap2:has(> picture > img + .cap)' )
+	&& false !== strpos( $v219CssDeepOut, '.card>picture:first-child>img.thumb' )
+	&& false !== strpos( $v219CssDeepOut, '.card2>picture:first-child+.cap' )
+);
+
+// 20.11 Deep-review Js runtime (Node.js VM): chained DOMContentLoaded -> window.load, PageTransitionEvent, CSP nonce preservation, and live inline menu/modal click bypass.
+$v219JsInlineHtml = '<html><head></head><body><button class="mobile-toggle">M</button><button class="js-open-modal">O</button>'
+	. '<script>(function(){document.querySelector(".mobile-toggle").addEventListener("click",function(){});document.querySelector(".js-open-modal").addEventListener("click",function(){});})();</script>'
+	. '<script src="https://cdn.example.net/tracker.js"></script></body></html>';
+$v219JsInlineOut = \FeatherCache\Opt\Js::process( $v219JsInlineHtml, array( 'js_mode' => 'delay', 'js_delay_timeout' => 0, 'js_delay_exclude' => '' ) );
+$v219NodeJsOk    = false;
+if ( preg_match( '#<script id="ec-delay-rt"[^>]*>(.*?)</script>#s', $v219JsInlineOut, $rtm ) ) {
+	$v219RtFile = __DIR__ . '/tmp/v219-rt.js';
+	$v219VmFile = __DIR__ . '/tmp/v219-vm.cjs';
+	file_put_contents( $v219RtFile, $rtm[1] );
+	$v219VmCode = <<<'JS'
+const fs = require('fs');
+const vm = require('vm');
+const rt = fs.readFileSync(process.argv[2], 'utf8');
+let nonDelayedDcl = 0, delayedDcl = 0, chainedLoad = 0, pageshowPersisted = null, copiedNonce = '';
+const listeners = {};
+const delayedNode = {
+  isConnected: true, nonce: 'csp-nonce-xyz',
+  attributes: [{ name: 'type', value: 'text/ec-delay' }, { name: 'nonce', value: '' }],
+  getAttribute(k) { return k === 'type' ? 'text/ec-delay' : (k === 'nonce' ? '' : null); },
+  hasAttribute(k) { return k === 'nonce'; },
+  textContent: 'delayed',
+  replaceWith(s) {
+    copiedNonce = s.nonce;
+    ctx.document.addEventListener('DOMContentLoaded', () => {
+      delayedDcl++;
+      ctx.window.addEventListener('load', () => { chainedLoad++; });
+    });
+    ctx.window.addEventListener('pageshow', (e) => { pageshowPersisted = e.persisted; });
+  }
+};
+const win = {
+  location: { href: 'https://example.test/', origin: 'https://example.test' },
+  Event: class Event { constructor(t) { this.type = t; } },
+  PageTransitionEvent: class PageTransitionEvent { constructor(t, o) { this.type = t; this.persisted = !!(o && o.persisted); } },
+  addEventListener(t, fn) { (listeners['w:' + t] = listeners['w:' + t] || []).push(fn); },
+  removeEventListener() {}, setTimeout(fn) { fn(); return 1; }, clearTimeout() {}
+};
+win.window = win;
+const doc = {
+  documentElement: {}, head: { appendChild() {} },
+  addEventListener(t, fn) { (listeners['d:' + t] = listeners['d:' + t] || []).push(fn); },
+  removeEventListener() {},
+  querySelectorAll(sel) { return sel.includes('ec-delay') ? [delayedNode] : []; },
+  createElement(tag) { return { tagName: tag.toUpperCase(), nonce: '', attrs: {}, setAttribute(k, v) { this.attrs[k] = v; if (k === 'nonce') this.nonce = v; } }; }
+};
+doc.addEventListener('DOMContentLoaded', () => { nonDelayedDcl++; });
+const ctx = { window: win, document: doc, Event: win.Event, PageTransitionEvent: win.PageTransitionEvent, setTimeout: win.setTimeout, clearTimeout: win.clearTimeout, Date };
+vm.runInNewContext(rt, ctx);
+(listeners['w:pointerdown'] || []).forEach(fn => fn());
+const ok = nonDelayedDcl === 0 && delayedDcl === 1 && chainedLoad === 1 && pageshowPersisted === false && copiedNonce === 'csp-nonce-xyz' && doc.addEventListener === doc.addEventListener;
+process.stdout.write(ok ? 'V219_JS_OK' : 'V219_JS_FAIL:' + JSON.stringify({ nonDelayedDcl, delayedDcl, chainedLoad, pageshowPersisted, copiedNonce }));
+process.exit(ok ? 0 : 1);
+JS;
+	file_put_contents( $v219VmFile, $v219VmCode );
+	$v219OutLines = array();
+	$v219Rc       = 0;
+	fc_run_subproc( 'node ' . escapeshellarg( $v219VmFile ) . ' ' . escapeshellarg( $v219RtFile ) . ' 2>&1', $v219OutLines, $v219Rc );
+	@unlink( $v219RtFile );
+	@unlink( $v219VmFile );
+	$v219NodeJsOk = ( 0 === $v219Rc && false !== strpos( implode( "\n", $v219OutLines ), 'V219_JS_OK' ) );
+}
+check(
+	'v2.1.9/js-deep: live inline menu/modal skip capture blocking, and Node VM confirms chained DCL->load, PageTransitionEvent(persisted:false), CSP nonce, and zero double-init',
+	false !== strpos( $v219JsInlineOut, 'if(t.closest(".mobile-toggle' )
+	&& false !== strpos( $v219JsInlineOut, 'if(t.closest("[data-full]' )
+	&& $v219NodeJsOk
+);
+
+// 20.12 Deep-review KeyNormalizer + CacheStore: multilingual /ar/checkout/ prefix exclusion & sharded assets/img/{hh}/index.php guard.
+$v219ExList = \FeatherCache\Options::parseLines( \FeatherCache\Options::defaults()['exclude_urls'] );
+$v219GuardTestUrl = \FeatherCache\CacheStore::putAsset( 'img-abcdef0123456789abcd-480w.webp', 'RIFF1234WEBPVP8 ' );
+$v219GuardBucket  = \FeatherCache\CacheStore::root() . 'assets/img/ab/index.php';
+$v219GuardRoot    = \FeatherCache\CacheStore::root() . 'assets/img/index.php';
+check(
+	'v2.1.9/misc-deep: KeyNormalizer excludes multilingual /ar/checkout/ & /es/cart/ without excluding /ar/, and sharded assets/img/{hh}/ has index.php guards',
+	\FeatherCache\KeyNormalizer::isPathExcluded( '/ar/checkout/', $v219ExList, '', array( 'ar', 'es' ) )
+	&& \FeatherCache\KeyNormalizer::isPathExcluded( '/es/cart/', $v219ExList, '', array( 'ar', 'es' ) )
+	&& \FeatherCache\KeyNormalizer::isPathExcluded( '/subblog/ar/my-account/', $v219ExList, '/subblog', array( 'ar', 'es' ) )
+	&& ! \FeatherCache\KeyNormalizer::isPathExcluded( '/ar/', $v219ExList, '', array( 'ar', 'es' ) )
+	&& ! \FeatherCache\KeyNormalizer::isPathExcluded( '/ar/about/', $v219ExList, '', array( 'ar', 'es' ) )
+	&& is_string( $v219GuardTestUrl )
+	&& is_file( $v219GuardBucket )
+	&& is_file( $v219GuardRoot )
+);
+
+// 20.13 Universal Fix 1: script_loader_tag obfuscated WP Hide handle survival (trp-frontend-language-switcher, header, modal),
+// jQuery/3rd-party rejection, and fail-open data-ec-h marker stripping.
+$v219JqModalFile = WP_CONTENT_DIR . '/uploads/v219-jq-modal.js';
+file_put_contents( $v219JqModalFile, 'jQuery(function($){ $(".modal").show(); });' );
+$v219JqModalUrl = $home . '/wp-content/uploads/v219-jq-modal.js';
+
+$v219TrpTagged = \FeatherCache\Opt\Js::tagScriptHandle(
+	'<script src="https://example.test/wp-content/plugins/translatepress-multilingual/assets/js/trp-frontend-language-switcher.js?ver=3.0" id="trp-frontend-language-switcher-js"></script>',
+	'trp-frontend-language-switcher',
+	'https://example.test/wp-content/plugins/translatepress-multilingual/assets/js/trp-frontend-language-switcher.js?ver=3.0'
+);
+$v219HdrTagged = \FeatherCache\Opt\Js::tagScriptHandle(
+	'<script src="https://example.test/wp-content/themes/child/assets/site-header-boot.js" id="child-site-header-boot-js"></script>',
+	'child-site-header-boot',
+	'https://example.test/wp-content/themes/child/assets/site-header-boot.js'
+);
+$v219LbTagged = \FeatherCache\Opt\Js::tagScriptHandle(
+	'<script defer src="https://example.test/wp-content/themes/child/assets/factory-lightbox.js" id="child-factory-lightbox-js"></script>',
+	'child-factory-lightbox',
+	'https://example.test/wp-content/themes/child/assets/factory-lightbox.js'
+);
+$v219JqModalTagged = \FeatherCache\Opt\Js::tagScriptHandle(
+	'<script src="' . $v219JqModalUrl . '" id="bad-jq-modal-js"></script>',
+	'bad-jq-modal',
+	$v219JqModalUrl
+);
+$v219CdnLbTagged = \FeatherCache\Opt\Js::tagScriptHandle(
+	'<script src="https://cdn.other.test/lightbox.min.js" id="cdn-lightbox-js"></script>',
+	'cdn-lightbox',
+	'https://cdn.other.test/lightbox.min.js'
+);
+@unlink( $v219JqModalFile );
+
+// Simulate WP Hide rewriting id & src to opaque hashes after script_loader_tag ran.
+$v219TrpObf = str_replace(
+	array( 'trp-frontend-language-switcher-js', 'https://example.test/wp-content/plugins/translatepress-multilingual/assets/js/trp-frontend-language-switcher.js?ver=3.0' ),
+	array( 'evg169nvm8', 'https://example.test/x/p/abc/12brc4n' ),
+	$v219TrpTagged
+);
+$v219HdrObf = str_replace(
+	array( 'child-site-header-boot-js', 'https://example.test/wp-content/themes/child/assets/site-header-boot.js' ),
+	array( 'evg882hdr', 'https://example.test/x/tc/assets/99aa1' ),
+	$v219HdrTagged
+);
+$v219LbObf = str_replace(
+	array( 'child-factory-lightbox-js', 'https://example.test/wp-content/themes/child/assets/factory-lightbox.js' ),
+	array( 'evg771lbx', 'https://example.test/x/tc/assets/77bb2' ),
+	$v219LbTagged
+);
+
+$v219ObfHtml = '<!DOCTYPE html><html><head></head><body>'
+	. '<div class="trp-shortcode-switcher__wrapper"><a href="#">EN</a></div>'
+	. '<button class="mobile-toggle">Menu</button><figure class="egc-team-card" data-full="/t.jpg"></figure>'
+	. '<script id="trp-frontend-language-switcher-js-extra">var trp_language_switcher_settings={"mode":"click"};</script>'
+	. $v219TrpObf
+	. $v219HdrObf
+	. $v219LbObf
+	. $v219JqModalTagged
+	. $v219CdnLbTagged
+	. '<script id="jquery-core-js" src="https://example.test/wp-includes/js/jquery/jquery.min.js"></script>'
+	. '</body></html>';
+$v219ObfOut = \FeatherCache\Opt\Js::process( $v219ObfHtml, array( 'js_mode' => 'delay', 'js_delay_timeout' => 12000, 'js_delay_exclude' => '' ) );
+$v219OffStrip = \FeatherCache\Opt\Js::process( '<html><body>' . $v219TrpObf . '</body></html>', array( 'js_mode' => 'off' ) );
+$v219DeferStrip = \FeatherCache\Opt\Js::process( '<html><body>' . $v219TrpObf . '</body></html>', array( 'js_mode' => 'defer' ) );
+$v219ShortFailOpen = \FeatherCache\HtmlPipeline::process( '<html><body>' . $v219TrpObf . '</body></html>' );
+
+check(
+	'v2.1.9/js-obf: script_loader_tag preserves obfuscated TRP/header/lightbox auto-defer + paired extra + runtime bypass, rejects jQuery/CDN modals, and strips data-ec-h everywhere',
+	1 === preg_match( '/data-ec-h="[a-z0-9,]+"/', $v219TrpTagged )
+	&& 0 === preg_match( '/data-ec-h="[^"]*(?:trp|wp)/i', $v219TrpTagged )
+	&& false === strpos( $v219JqModalTagged, 'data-ec-h=' )
+	&& false === strpos( $v219CdnLbTagged, 'data-ec-h=' )
+	&& 1 === preg_match( '#<script\b[^>]*id="evg169nvm8"[^>]*\bdefer\b[^>]*>#i', $v219ObfOut )
+	&& 1 === preg_match( '#<script\b[^>]*id="evg882hdr"[^>]*\bdefer\b[^>]*>#i', $v219ObfOut )
+	&& 1 === preg_match( '#<script\b[^>]*id="evg771lbx"[^>]*>#i', $v219ObfOut )
+	&& 0 === preg_match( '#id="evg771lbx"[^>]*type="text/ec-delay"#i', $v219ObfOut )
+	&& 1 === preg_match( '#<script id="trp-frontend-language-switcher-js-extra">var trp_language_switcher_settings=#', $v219ObfOut )
+	&& 1 === preg_match( '#id="bad-jq-modal-js"[^>]*type="text/ec-delay"#i', $v219ObfOut )
+	&& 1 === preg_match( '#id="cdn-lightbox-js"[^>]*type="text/ec-delay"#i', $v219ObfOut )
+	&& false !== strpos( $v219ObfOut, 'if(t.closest(".trp-shortcode-switcher__wrapper' )
+	&& false !== strpos( $v219ObfOut, 'if(t.closest(".mobile-toggle' )
+	&& false !== strpos( $v219ObfOut, 'if(t.closest("[data-full]' )
+	&& false === strpos( $v219ObfOut, 'data-ec-h=' )
+	&& false === strpos( $v219OffStrip, 'data-ec-h=' )
+	&& false === strpos( $v219DeferStrip, 'data-ec-h=' )
+	&& false === strpos( $v219ShortFailOpen, 'data-ec-h=' )
+);
+
+// 20.13b Direct un-obfuscated trp-frontend-language-switcher handle + HtmlPipeline::boot() registers script_loader_tag.
+$v219DirectTrpHtml = '<!DOCTYPE html><html><head></head><body>'
+	. '<div class="trp-shortcode-switcher__wrapper"><a href="#">EN</a></div>'
+	. '<script id="trp-frontend-language-switcher-js" src="https://example.test/wp-content/plugins/translatepress-multilingual/assets/js/trp-frontend-language-switcher.js"></script>'
+	. '<script src="https://cdn.example.net/tracker.js"></script>'
+	. '</body></html>';
+$v219DirectTrpOut = \FeatherCache\Opt\Js::process( $v219DirectTrpHtml, array( 'js_mode' => 'delay', 'js_delay_timeout' => 12000, 'js_delay_exclude' => '' ) );
+$v219SavedFilters = $GLOBALS['__filters'];
+$GLOBALS['__filters'] = array();
+$GLOBALS['__options']['feathercache_settings'] = \FeatherCache\Options::defaults();
+$_SERVER['REQUEST_URI'] = '/boot-test/';
+$_SERVER['REQUEST_METHOD'] = 'GET';
+$_COOKIE = array();
+ob_start(); // Guard nested ob_start opened by HtmlPipeline::boot().
+$v219ObBefore = ob_get_level();
+\FeatherCache\HtmlPipeline::boot();
+while ( ob_get_level() > $v219ObBefore ) {
+	ob_end_clean();
+}
+ob_end_clean();
+$v219HasScriptTagFilter    = ! empty( $GLOBALS['__filters']['script_loader_tag'][1] );
+$v219HasInlineAttrsFilter  = ! empty( $GLOBALS['__filters']['wp_inline_script_attributes'][1] );
+$GLOBALS['__filters']      = $v219SavedFilters;
+check(
+	'v2.1.9/js-obf-boot: direct trp-frontend-language-switcher promotes to defer + sets TRP bypass, and HtmlPipeline::boot() hooks script_loader_tag & wp_inline_script_attributes at priority 1',
+	1 === preg_match( '#<script\b[^>]*id="trp-frontend-language-switcher-js"[^>]*\bdefer\b[^>]*>#i', $v219DirectTrpOut )
+	&& false !== strpos( $v219DirectTrpOut, 'if(t.closest(".trp-shortcode-switcher__wrapper' )
+	&& $v219HasScriptTagFilter
+	&& $v219HasInlineAttrsFilter
+);
+
+// 20.13c Deep-review Fix 1: obfuscated *-js-extra / *-js-after pairing via wp_inline_script_attributes,
+// 40KB vanilla TRP & /* no jQuery */ comment acceptance, and original wp_scripts() src/extra['after'] survival.
+$v219BigTrpFile = WP_CONTENT_DIR . '/uploads/v219-big-trp.js';
+$v219CmtHdrFile = WP_CONTENT_DIR . '/uploads/v219-cmt-hdr.js';
+file_put_contents( $v219BigTrpFile, 'class BaseSwitcher{constructor(){this.collapse();}}' . str_repeat( "\n// padding line\n", 2400 ) );
+file_put_contents( $v219CmtHdrFile, "/* Vanilla header-boot: replaces jQuery with native DOM */\ndocument.addEventListener('click',function(){});" );
+$v219BigTrpUrl = $home . '/wp-content/uploads/v219-big-trp.js';
+$v219CmtHdrUrl = $home . '/wp-content/uploads/v219-cmt-hdr.js';
+
+$v219ExtraAttrs = \FeatherCache\Opt\Js::tagInlineScriptAttrs(
+	array( 'id' => 'trp-frontend-language-switcher-js-extra' ),
+	'var trp_language_switcher_settings={"mode":"click"};'
+);
+$v219ExtraObf = '<script id="evg991extra"' . ( isset( $v219ExtraAttrs['data-ec-h'] ) ? ' data-ec-h="' . $v219ExtraAttrs['data-ec-h'] . '"' : '' ) . '>var trp_language_switcher_settings={"mode":"click"};</script>';
+$v219BigTrpTag = \FeatherCache\Opt\Js::tagScriptHandle( '<script src="' . $v219BigTrpUrl . '" id="trp-frontend-language-switcher-js"></script>', 'trp-frontend-language-switcher', $v219BigTrpUrl );
+$v219BigTrpObf = str_replace( array( 'trp-frontend-language-switcher-js', $v219BigTrpUrl ), array( 'evg169big', $home . '/x/p/abc/bigtrp' ), $v219BigTrpTag );
+$v219CmtHdrTag = \FeatherCache\Opt\Js::tagScriptHandle( '<script src="' . $v219CmtHdrUrl . '" id="site-header-boot-js"></script>', 'site-header-boot', $v219CmtHdrUrl );
+$v219CmtHdrObf = str_replace( array( 'site-header-boot-js', $v219CmtHdrUrl ), array( 'evg882cmt', $home . '/x/tc/cmthdr' ), $v219CmtHdrTag );
+
+$v219ObfPairOut = \FeatherCache\Opt\Js::process(
+	'<!DOCTYPE html><html><head></head><body>' . $v219ExtraObf . $v219BigTrpObf . $v219CmtHdrObf . '<script id="jquery-core-js" src="' . $home . '/wp-includes/js/jquery/jquery.min.js"></script></body></html>',
+	array( 'js_mode' => 'delay', 'js_delay_timeout' => 12000, 'js_delay_exclude' => '' )
+);
+
+// Both external & -js-after IDs obfuscated on an auto-defer candidate must NOT defer ahead of its after block.
+$v219AfterSliderAttrs = \FeatherCache\Opt\Js::tagInlineScriptAttrs( array( 'id' => 'hero-slider-js-after' ), 'HeroSlider.boot();' );
+$v219AfterSliderTag   = '<script id="evg777a"' . ( isset( $v219AfterSliderAttrs['data-ec-h'] ) ? ' data-ec-h="' . $v219AfterSliderAttrs['data-ec-h'] . '"' : '' ) . '>HeroSlider.boot();</script>';
+$v219SliderExtTag     = \FeatherCache\Opt\Js::tagScriptHandle( '<script src="' . $home . '/x/p/777/sld" id="hero-slider-js"></script>', 'hero-slider', $home . '/x/p/777/sld' );
+$v219SliderExtObf     = str_replace( 'hero-slider-js', 'evg777', $v219SliderExtTag );
+$v219AfterPairOut     = \FeatherCache\Opt\Js::process(
+	'<!DOCTYPE html><html><head></head><body>' . $v219SliderExtObf . $v219AfterSliderTag . '</body></html>',
+	array( 'js_mode' => 'delay', 'js_delay_timeout' => 12000, 'js_delay_exclude' => '' )
+);
+@unlink( $v219BigTrpFile );
+@unlink( $v219CmtHdrFile );
+
+check(
+	'v2.1.9/js-obf-deep: pairs obfuscated *-js-extra, accepts 40KB vanilla TRP & comment-only jQuery mention, and blocks defer ahead of obfuscated *-js-after',
+	1 === preg_match( '#<script id="evg991extra">var trp_language_switcher_settings=#', $v219ObfPairOut )
+	&& 1 === preg_match( '#<script\b[^>]*id="evg169big"[^>]*\bdefer\b[^>]*>#i', $v219ObfPairOut )
+	&& 1 === preg_match( '#<script\b[^>]*id="evg882cmt"[^>]*\bdefer\b[^>]*>#i', $v219ObfPairOut )
+	&& 1 === preg_match( '#id="evg777"[^>]*type="text/ec-delay"#i', $v219AfterPairOut )
+	&& 1 === preg_match( '#id="evg777a"[^>]*type="text/ec-delay"#i', $v219AfterPairOut )
+	&& false === stripos( $v219ObfPairOut, 'data-ec-h' )
+	&& false === stripos( $v219AfterPairOut, 'data-ec-h' )
+);
+
+// 20.14 Universal Fix 2: Multi-script transitive inline dependency closure (/case/ evcOpenCase -> evcLoadCases -> evcParseData)
+// while keeping analytics, jQuery-dependent, oversized (>16KB), and unrelated IIFE inline scripts delayed.
+$v219ClosureHtml = '<!DOCTYPE html><html><head></head><body>'
+	. '<div class="case-card" onclick="evcOpenCase(42)">Open Case</div>'
+	. '<script>(function(){function privateHelper(){return 1;} var localOnly=2;})();</script>'
+	. '<script>function evcParseData(raw){return Array.isArray(raw)?raw:[];}</script>'
+	. '<script>(function(){window.evcLoadCases=function(cb){fetch("/cases.json").then(function(r){return r.json();}).then(function(d){cb(evcParseData(d));});};' . str_repeat( '/*pad*/', 100 ) . '})();</script>'
+	. '<script>(function(){window.evcOpenCase=function(id){if(window.fbq){fbq("track","ViewContent");}if(window.jqHelper){jqHelper();}if(window.hugeTable){hugeTable();}window.evcLoadCases(function(list){return list[id];});};})();</script>'
+	. '<script>const EVC_BADGE_MAP={verified:"Yes"};</script>'
+	. '<script data-ec-keep>(function(){window.__badge=EVC_BADGE_MAP.verified;})();</script>'
+	. '<script>window.fbq=function(){return "pixel";};</script>'
+	. '<script>window.jqHelper=function(){jQuery("#x").show();};</script>'
+	. '<script>window.hugeTable=function(){return "' . str_repeat( 'x', 17000 ) . '";};</script>'
+	. '</body></html>';
+$v219ClosureOut = \FeatherCache\Opt\Js::process( $v219ClosureHtml, array( 'js_mode' => 'delay', 'js_delay_timeout' => 12000, 'js_delay_exclude' => '' ) );
+
+check(
+	'v2.1.9/js-closure: transitive closure keeps evcOpenCase -> evcLoadCases -> evcParseData and data-ec-keep -> EVC_BADGE_MAP while delaying private IIFE, fbq, jQuery, and >16KB scripts',
+	1 === preg_match( '#<script type="text/ec-delay">\(function\(\)\{function privateHelper\(\)#', $v219ClosureOut )
+	&& 1 === preg_match( '#<script>function evcParseData\(raw\)#', $v219ClosureOut )
+	&& 1 === preg_match( '#<script>\(function\(\)\{window\.evcLoadCases=function#', $v219ClosureOut )
+	&& 1 === preg_match( '#<script>\(function\(\)\{window\.evcOpenCase=function#', $v219ClosureOut )
+	&& 1 === preg_match( '#<script>const EVC_BADGE_MAP=#', $v219ClosureOut )
+	&& 1 === preg_match( '#<script type="text/ec-delay">window\.fbq=function#', $v219ClosureOut )
+	&& 1 === preg_match( '#<script type="text/ec-delay">window\.jqHelper=function#', $v219ClosureOut )
+	&& 1 === preg_match( '#<script type="text/ec-delay">window\.hugeTable=function#', $v219ClosureOut )
+);
+
+// 20.14b Deep-review Fix 2: RegExp literals with quotes/backticks, division, multi-declarator var,
+// async/ref [onclick] definitions, ternary refs, and zero false-positive pull from function parameter names.
+$v219ClosureDeepHtml = '<!DOCTYPE html><html><head></head><body>'
+	. '<button onclick="evcOpenAsync(1)">A</button><button onclick="evcOpenRef(2)">B</button><div class="faq-item">F</div>'
+	. '<script>(function(){function esc(s){return String(s).replace(/"/g,"&quot;").replace(/\'/g,"&#39;");}var r=10/2/5;window.evcRegexHelper=function(cb){cb(esc("x"));};})();</script>'
+	. "<script>\nvar re=/[`'\"]/g;\nvar evcPad=1, evcMultiHelper=function(){return 1;}\n</script>"
+	. '<script>function evcTernaryHelper(){return 2;}</script>'
+	. '<script>(function(){window.evcOpenAsync=async function(id){var f=id?evcTernaryHelper:function(){};window.evcRegexHelper(function(){return f();});};})();</script>'
+	. '<script>(function(){function openImpl(id){return evcMultiHelper();}window.evcOpenRef=openImpl;})();</script>'
+	. '<script>(function(){document.querySelectorAll(".faq-item").forEach(function(item,index){item.addEventListener("click",function(){});});})();</script>'
+	. '<script>var item=document.getElementById("unrelated-heavy-chart");item.dataset.ready=1;</script>'
+	. '</body></html>';
+$v219ClosureDeepOut = \FeatherCache\Opt\Js::process( $v219ClosureDeepHtml, array( 'js_mode' => 'delay', 'js_delay_timeout' => 12000, 'js_delay_exclude' => '' ) );
+
+check(
+	'v2.1.9/js-closure-deep: handles regex quotes/backticks, division, multi-var, async/ref [onclick], ternary refs, and ignores function parameter name collisions',
+	1 === preg_match( '#<script>\(function\(\)\{function esc\(s\)#', $v219ClosureDeepOut )
+	&& 1 === preg_match( '#<script>\nvar re=/\[`#', $v219ClosureDeepOut )
+	&& 1 === preg_match( '#<script>function evcTernaryHelper\(\)#', $v219ClosureDeepOut )
+	&& 1 === preg_match( '#<script>\(function\(\)\{window\.evcOpenAsync=async#', $v219ClosureDeepOut )
+	&& 1 === preg_match( '#<script>\(function\(\)\{function openImpl#', $v219ClosureDeepOut )
+	&& 1 === preg_match( '#<script type="text/ec-delay">var item=document\.getElementById\("unrelated-heavy-chart"\)#', $v219ClosureDeepOut )
+);
+
+// 20.15 Universal Fix 3: Compact (<=12KB) zero-dep pure-DOM UI renderers (#egc-milestones) preserved,
+// fetch/iframe/>12KB/jQuery/gtag renderers stay delayed, and ec-delay-rt wakes on passive scroll > 40px (idle at scrollY <= 40).
+$v219MilestonesBody = '(function(){var DATA=[{y:"2012",t:"Founded"},{y:"2026",t:"Global"}];'
+	. str_repeat( '/*m*/', 700 )
+	. 'var r=document.getElementById("egc-milestones"),d=document.getElementById("egc-detail");'
+	. 'if(!r)return;DATA.forEach(function(it){var b=document.createElement("button");b.textContent=it.y;'
+	. 'b.addEventListener("click",function(){d.innerHTML="<h3>"+it.t+"</h3>";});r.appendChild(b);});})();';
+$v219ScrollHtml = '<!DOCTYPE html><html><head></head><body>'
+	. '<section id="egc-milestones"></section><div id="egc-detail"></div>'
+	. '<script>' . $v219MilestonesBody . '</script>'
+	. '<script>(function(){/* pure DOM renderer, no fetch() needed */var p=document.getElementById("egc-milestones"),n=document.createElement("button");n.addEventListener("click",function(){p.insertBefore(n,p.firstChild);});p.appendChild(n);})();</script>'
+	. '<script>(function(){fetch("/api/x").then(function(r){return r.text();}).then(function(h){var d=document.createElement("div");d.innerHTML=h;d.addEventListener("click",function(){});});})();</script>'
+	. '<script>(function(){var f=document.createElement("iframe");f.src="/embed";document.body.appendChild(f);f.addEventListener("click",function(){});})();</script>'
+	. '<script>(function(){var d=document.createElement("div");d.addEventListener("click",function(){});d.innerHTML="' . str_repeat( 'a', 13000 ) . '";})();</script>'
+	. '<script>(function(){jQuery("#x");var d=document.createElement("div");d.addEventListener("click",function(){});document.body.appendChild(d);})();</script>'
+	. '<script>(function(){gtag("event","x");var d=document.createElement("div");d.addEventListener("click",function(){});document.body.appendChild(d);})();</script>'
+	. '</body></html>';
+$v219ScrollOut = \FeatherCache\Opt\Js::process( $v219ScrollHtml, array( 'js_mode' => 'delay', 'js_delay_timeout' => 0, 'js_delay_exclude' => '' ) );
+
+$v219ScrollVmOk = false;
+if ( preg_match( '#<script id="ec-delay-rt"[^>]*>(.*?)</script>#s', $v219ScrollOut, $srtm ) ) {
+	$v219SRtFile = __DIR__ . '/tmp/v219-scroll-rt.js';
+	$v219SVmFile = __DIR__ . '/tmp/v219-scroll-vm.cjs';
+	file_put_contents( $v219SRtFile, $srtm[1] );
+	$v219SVmCode = <<<'JS'
+const fs = require('fs');
+const vm = require('vm');
+const rt = fs.readFileSync(process.argv[2], 'utf8');
+let executed = 0, scrollRemoved = 0;
+const wListeners = {};
+const delayedNode = {
+  isConnected: true, nonce: '',
+  attributes: [{ name: 'type', value: 'text/ec-delay' }],
+  getAttribute(k) { return k === 'type' ? 'text/ec-delay' : null; },
+  hasAttribute() { return false; },
+  textContent: 'delayed',
+  replaceWith() { executed++; }
+};
+const win = {
+  scrollY: 0, pageYOffset: 0,
+  location: { href: 'https://example.test/', origin: 'https://example.test' },
+  Event: class Event { constructor(t) { this.type = t; } },
+  addEventListener(t, fn) { (wListeners[t] = wListeners[t] || []).push(fn); },
+  removeEventListener(t, fn) {
+    if (t === 'scroll') scrollRemoved++;
+    if (wListeners[t]) wListeners[t] = wListeners[t].filter(f => f !== fn);
+  },
+  setTimeout(fn) { fn(); return 1; }, clearTimeout() {}
+};
+win.window = win;
+const doc = {
+  documentElement: {}, head: { appendChild() {} },
+  addEventListener() {}, removeEventListener() {},
+  querySelectorAll(sel) { return sel.includes('ec-delay') ? [delayedNode] : []; },
+  createElement(tag) { return { tagName: tag.toUpperCase(), nonce: '', setAttribute() {} }; }
+};
+const ctx = { window: win, document: doc, Event: win.Event, setTimeout: win.setTimeout, clearTimeout: win.clearTimeout, Date };
+vm.runInNewContext(rt, ctx);
+// Lighthouse never scrolls (scrollY=0); threshold <=40 must stay idle.
+(wListeners.scroll || []).slice().forEach(fn => fn());
+const idleAt0 = executed === 0;
+win.scrollY = 40; win.pageYOffset = 40;
+(wListeners.scroll || []).slice().forEach(fn => fn());
+const idleAt40 = executed === 0;
+// Real user scrolling past 40px wakes delayed scripts once and detaches scroll listener.
+win.scrollY = 41; win.pageYOffset = 41;
+(wListeners.scroll || []).slice().forEach(fn => fn());
+const wokeAt41 = executed === 1 && scrollRemoved >= 1 && (wListeners.scroll || []).length === 0;
+// Subsequent scroll never double-executes.
+win.scrollY = 500;
+(wListeners.scroll || []).slice().forEach(fn => fn());
+const ok = idleAt0 && idleAt40 && wokeAt41 && executed === 1;
+process.stdout.write(ok ? 'V219_SCROLL_OK' : 'V219_SCROLL_FAIL:' + JSON.stringify({ idleAt0, idleAt40, wokeAt41, executed, scrollRemoved }));
+process.exit(ok ? 0 : 1);
+JS;
+	file_put_contents( $v219SVmFile, $v219SVmCode );
+	$v219SOutLines = array();
+	$v219SRc       = 0;
+	fc_run_subproc( 'node ' . escapeshellarg( $v219SVmFile ) . ' ' . escapeshellarg( $v219SRtFile ) . ' 2>&1', $v219SOutLines, $v219SRc );
+	@unlink( $v219SRtFile );
+	@unlink( $v219SVmFile );
+	$v219ScrollVmOk = ( 0 === $v219SRc && false !== strpos( implode( "\n", $v219SOutLines ), 'V219_SCROLL_OK' ) );
+}
+
+check(
+	'v2.1.9/js-scroll-renderer: preserves <=12KB pure-DOM UI renderer (#egc-milestones, incl. comment mentioning fetch), keeps fetch/iframe/>12KB/jQuery/gtag delayed, and Node VM confirms scroll wake only at scrollY > 40',
+	1 === preg_match( '#<script>\(function\(\)\{var DATA=\[\{y:"2012"#', $v219ScrollOut )
+	&& 1 === preg_match( '#<script>\(function\(\)\{/\* pure DOM renderer#', $v219ScrollOut )
+	&& 1 === preg_match( '#<script type="text/ec-delay">\(function\(\)\{fetch\("/api/x"\)#', $v219ScrollOut )
+	&& 1 === preg_match( '#<script type="text/ec-delay">\(function\(\)\{var f=document\.createElement\("iframe"\)#', $v219ScrollOut )
+	&& 1 === preg_match( '#<script type="text/ec-delay">\(function\(\)\{var d=document\.createElement\("div"\);d\.addEventListener\("click",function\(\)\{\}\);d\.innerHTML="aaaa#', $v219ScrollOut )
+	&& 1 === preg_match( '#<script type="text/ec-delay">\(function\(\)\{jQuery\("\#x"\)#', $v219ScrollOut )
+	&& 1 === preg_match( '#<script type="text/ec-delay">\(function\(\)\{gtag\("event","x"\)#', $v219ScrollOut )
+	&& $v219ScrollVmOk
+);
+
+// 20.16 Transitive inline closure allows same-origin on-demand lazy script loaders (evcLoadCases)
+// while still blocking third-party external script injectors.
+$v219LazyHtml = '<!doctype html><html><head></head><body>'
+	. '<button onclick="evcOpenCase(\'p1\')">Open Case</button>'
+	. '<script>window.EVC_CASES=null;window.evcLoadCases=function(cb){var s=document.createElement("script");s.async=true;s.src="/x/tc/assets/page-js/eevt43?v=1";document.head.appendChild(s);};</script>'
+	. '<script>window.extTrackerLoader=function(){var s=document.createElement("script");s.src="https://cdn.tracker.invalid/sdk.js";document.head.appendChild(s);};</script>'
+	. '<script>window.evcOpenCase=function(k){if(!window.EVC_CASES&&window.evcLoadCases){window.evcLoadCases(function(){});}if(window.extTrackerLoader){window.extTrackerLoader();}}</script>'
+	. '<script src="https://example.test/wp-content/plugins/analytics/tracker.js"></script>'
+	. '</body></html>';
+$v219LazyOut = \FeatherCache\Opt\Js::process(
+	$v219LazyHtml,
+	array_merge( \FeatherCache\Options::defaults(), array( 'js_mode' => 'delay', 'js_delay_timeout' => 12000 ) )
+);
+check(
+	'v2.1.9/js-closure-lazy-loader: keeps same-origin on-demand createElement("script") helper (evcLoadCases) while still delaying third-party external script injector',
+	1 === preg_match( '#<script>window\.EVC_CASES=null;window\.evcLoadCases=#', $v219LazyOut )
+	&& 1 === preg_match( '#<script>window\.evcOpenCase=#', $v219LazyOut )
+	&& 1 === preg_match( '#<script type="text/ec-delay">window\.extTrackerLoader=#', $v219LazyOut )
 );
 
 // Clean up all M1 test globals before end-of-suite serve-test.php seed.
