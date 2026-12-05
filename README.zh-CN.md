@@ -1,6 +1,6 @@
 # EvolutionCache v2.2 中文说明（完整版）
 
-> 本文档是 [README.md](README.md) 中文部分的展开。English users: see [README.md](README.md).
+> 本文档为技术深度展开版；快速上手、3 档一键模式与 AI 自愈排障请直接查看主文档 [README.md](README.md)。
 
 EvolutionCache 是一个**面向现代 AI 建站 WordPress 的轻量级整页缓存与双 100 前端性能优化插件**，目标是以 1/100 的 CPU 与 Inode 开销全面超越 Seraphinite Accelerator、WP Rocket 等重型方案：无许可证验证、无遥测、零第三方依赖、零外网请求，并且**为 AI 工具接管而生**。
 
