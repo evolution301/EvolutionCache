@@ -98,11 +98,12 @@ final class Images {
 		$lcpImgIdx = ( null !== $lcpChoice && 'img' === $lcpChoice['kind'] ) ? $lcpChoice['img_index'] : -1;
 
 		// Pass 3: Transform every <img> in reverse-safe single pass (or linear copy), recording final LCP preload spec.
-		$lcpPreloadSpec = null;
-		$eagerAssigned  = 0;
-		$out            = '';
-		$copy           = 0;
-		$workLen        = strlen( $work );
+		$lcpPreloadSpec  = null;
+		$eagerAssigned   = 0;
+		$out             = '';
+		$copy            = 0;
+		$workLen         = strlen( $work );
+		$wrappedPicCount = 0;
 
 		foreach ( $scan['imgs'] as $idx => $info ) {
 			$parsed  = $info['parsed'];
@@ -223,11 +224,11 @@ final class Images {
 				}
 			}
 
-			// Emit rebuilt tag (with layout-transparent <picture style="display:contents"> AVIF/WebP wrapper).
+			// Emit rebuilt tag (with zero-specificity :where(picture.ec-pic){display:contents} AVIF/WebP wrapper so author `picture {...}` rules always win!).
 			$newTag = SafeScanner::buildOpenTag( $parsed );
 			if ( '' !== $pictureWrapAvif || '' !== $pictureWrapWebp ) {
 				$szAttr = htmlspecialchars( (string) ( $parsed['attrs']['sizes']['value'] ?? '100vw' ), ENT_QUOTES, 'UTF-8', true );
-				$pic    = '<picture style="display:contents">';
+				$pic    = '<picture class="ec-pic">';
 				if ( '' !== $pictureWrapAvif ) {
 					$pic .= '<source type="image/avif" srcset="' . htmlspecialchars( $pictureWrapAvif, ENT_QUOTES, 'UTF-8', true ) . '" sizes="' . $szAttr . '">';
 				}
@@ -235,6 +236,7 @@ final class Images {
 					$pic .= '<source type="image/webp" srcset="' . htmlspecialchars( $pictureWrapWebp, ENT_QUOTES, 'UTF-8', true ) . '" sizes="' . $szAttr . '">';
 				}
 				$newTag = $pic . $newTag . '</picture>';
+				$wrappedPicCount++;
 			}
 
 			$out .= substr( $work, $copy, $info['start'] - $copy ) . $newTag;
@@ -337,6 +339,16 @@ final class Images {
 		// Restore vaulted blocks & stitch updated <body> back into full HTML.
 		$restoredBody = SafeScanner::restore( $out, $vault );
 		$html         = substr( $html, 0, $bodyStart ) . $restoredBody . substr( $html, $bodyEnd );
+
+		if ( $wrappedPicCount > 0 && false === strpos( $html, 'id="ec-pic-css"' ) ) {
+			$picStyle = '<style id="ec-pic-css">:where(picture.ec-pic){display:contents}</style>';
+			$headSpan = SafeScanner::findElementSpan( $html, 'head' );
+			if ( null !== $headSpan ) {
+				$html = substr( $html, 0, $headSpan[2] ) . $picStyle . substr( $html, $headSpan[2] );
+			} else {
+				$html = substr( $html, 0, $bodyStart ) . $picStyle . substr( $html, $bodyStart );
+			}
+		}
 
 		if ( $standalone ) {
 			$html = $head->commit( $html );

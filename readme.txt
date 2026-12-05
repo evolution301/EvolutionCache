@@ -4,7 +4,7 @@ Tags: performance, cache, pagespeed, brotli, lcp, core-web-vitals
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.1.6
+Stable tag: 2.1.8
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -32,6 +32,13 @@ EvolutionCache v2.1 面向全生态 WordPress 网站（Elementor / Hello Element
 2. 无需额外配置即可生效；后台左侧菜单 "EvolutionCache" 可查看状态、获取 AI 接管密钥或展开高级设置。
 
 == Changelog ==
+
+= 2.1.8 =
+* 原生兼容 WordPress 生态标准脚本免延迟属性（`data-no-optimize="1"`、`data-no-delay="1"`、`data-cfasync="false"`、`data-no-defer`），画廊/展厅/电商插件无需手写排除规则即可自动保留 `defer`
+* 扩充轻量无 jQuery 依赖的交互脚本自动 `defer` 识别范围（覆盖 `modal`/`popup`/`dialog`/`gallery`/`slider`/`carousel`/`tabs`/`preview-ui`/`load-more`/`back-top`/`hero-lcp` 等句柄与虚拟静态路径），并对已 `defer` 的图片灯箱/询盘弹窗按钮跳过捕获期阻塞，首点 0 毫秒即时弹出
+
+= 2.1.7 =
+* 修复 `<picture>` 包装层行内样式覆盖主题 `picture` CSS 规则导致卡片高度溢出的问题：将 `<picture style="display:contents">` 升级为零选择器权重 `:where(picture.ec-pic){display:contents}`，使普通布局保持透明穿透的同时，任何定义了 `picture { display: block; height: ...; overflow: hidden }` 的主题卡片样式均自动优先生效
 
 = 2.1.6 =
 * 当页面页头/菜单脚本已保留为 `defer` 或内联轮播脚本已原位保留时，跳过对其抽屉开关（`.mobile-toggle`/`.menu-toggle`）与轮播翻页按钮的捕获期阻塞拦截，实现首点零延迟即时响应

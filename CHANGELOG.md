@@ -3,6 +3,19 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.1.8] - 2026-12-05
+
+### Fixed / 修复
+- **Ecosystem Opt-Out Attributes & Expanded Zero-Lag Modal/Gallery/Preview-UI Promotion (`Opt\Js`)**:
+  - Honored standard WordPress ecosystem JS delay opt-out attributes (`data-no-optimize="1"`, `data-no-delay="1"`, `data-perfmatters-no-delay`, `data-wpmeteor-nooptimize`, `data-cfasync="false"`, plus `data-no-defer` / `data-pagespeed-no-defer`) so gallery/ecommerce plugins keep native `defer` without needing manual exclusion rules.
+  - Expanded lightweight jQuery-free UI `autoDefer` handle detection (`modal`, `popup`, `dialog`, `gallery`, `slider`, `carousel`, `tabs`, `preview-ui`, `load-more`, `posts-grid`, `back-top`, `hero-lcp`) and inline pure-DOM pagination/marquee preservation, while skipping capture-phase click blocking on already-deferred `[data-full]`/lightbox/modal triggers (and replaying `[data-full]`/`[data-lightbox]`/`[data-fancybox]`/`[data-elementor-open-lightbox]` clicks when lightbox scripts are delayed).
+
+## [2.1.7] - 2026-12-05
+
+### Fixed / 修复
+- **Zero-Specificity `:where(picture.ec-pic){display:contents}` Wrapper (`Opt\Images`)**:
+  - Replaced inline `style="display:contents"` (`1,0,0,0` specificity) on generated `<picture>` wrappers with `<picture class="ec-pic">` + `<style id="ec-pic-css">:where(picture.ec-pic){display:contents}</style>` (`0,0,0` specificity), ensuring any theme/section CSS targeting `picture` (such as `picture { display: block; height: ...; overflow: hidden }`) automatically wins without card height blowups or caption overlap.
+
 ## [2.1.6] - 2026-12-05
 
 ### Fixed / 修复

@@ -144,7 +144,7 @@ file_put_contents(
 /* ================================================================== */
 
 $defs = \FeatherCache\Options::defaults();
-check( 'options: version is 2.1.6', '2.1.6' === FEATHERCACHE_VERSION );
+check( 'options: version is 2.1.8', '2.1.8' === FEATHERCACHE_VERSION );
 check( 'options: default cache_ttl is 86400 (24h)', 86400 === (int) $defs['cache_ttl'] );
 check( 'options: default js_delay_timeout is 12000', 12000 === (int) $defs['js_delay_timeout'] );
 check( 'options: default cache_swr is 86400', 86400 === (int) $defs['cache_swr'] );
@@ -728,7 +728,7 @@ if ( \FeatherCache\Opt\ImageQueue::supportsFormat( 'webp' ) ) {
 	\FeatherCache\Opt\ImageQueue::resetRuntimeCache();
 	$wpSrcsetHtml = '<html><head><meta charset="UTF-8"></head><body><main><section><img src="' . $hUrl . '" srcset="' . $hUrl . ' 1400w" sizes="100vw" width="1400" height="900"></section></main></body></html>';
 	$webpPicOut   = \FeatherCache\Opt\Images::process( $wpSrcsetHtml, array_merge( \FeatherCache\Options::defaults(), array( 'img_avif_webp' => 1, 'img_resize' => 1, 'img_lcp' => 1 ) ) );
-	check( 'boost/img: WebP-only wraps <picture style="display:contents"> even with WP srcset + syncs preload', false !== strpos( $webpPicOut, '<picture style="display:contents"><source type="image/webp"' ) && false !== strpos( $webpPicOut, 'type="image/webp"' ) && false !== strpos( $webpPicOut, 'rel="preload" as="image"' ) );
+	check( 'boost/img: WebP-only wraps <picture class="ec-pic"> with zero-specificity :where(picture.ec-pic){display:contents} + syncs preload', false !== strpos( $webpPicOut, '<picture class="ec-pic"><source type="image/webp"' ) && false !== strpos( $webpPicOut, ':where(picture.ec-pic){display:contents}' ) && false === strpos( $webpPicOut, 'style="display:contents"' ) && false !== strpos( $webpPicOut, 'type="image/webp"' ) && false !== strpos( $webpPicOut, 'rel="preload" as="image"' ) );
 	$webpOffOut = \FeatherCache\Opt\Images::process( $wpSrcsetHtml, array_merge( \FeatherCache\Options::defaults(), array( 'img_avif_webp' => 0, 'img_resize' => 1, 'img_lcp' => 1 ) ) );
 	check( 'boost/img: img_avif_webp=0 disables WebP/AVIF wrapping even when img_resize=1', false === strpos( $webpOffOut, '<picture' ) );
 }
@@ -1539,7 +1539,7 @@ check(
 	&& false !== strpos( $m2PicImgOut, '.elementor-image>picture>img' )
 	&& false === strpos( $m2PicImgOut, 'picture>img:first-child' )
 	&& false === strpos( $m2PicImgOut, 'picture>img+figcaption' )
-	&& 1 === preg_match( '#<picture style="display:contents"><source type="image/webp"[^>]*><img\b[^>]*id="wrap-ok"#i', $m2PicImgOut )
+	&& 1 === preg_match( '#<picture class="ec-pic"><source type="image/webp"[^>]*><img\b[^>]*id="wrap-ok"#i', $m2PicImgOut )
 	&& 0 === preg_match( '#<picture[^>]*>[^<]*(?:<source[^>]*>)*<img\b[^>]*id="(?:skip-swiper|skip-cover|skip-attr)"#i', $m2PicImgOut )
 );
 $m2PicOffCssOut = \FeatherCache\Opt\Css::process( $m2PicDoc, array_merge( \FeatherCache\Options::defaults(), array( 'img_avif_webp' => 0 ) ) );
@@ -3950,6 +3950,29 @@ check(
 	&& 1 === preg_match( '#<script defer id="child-theme-whatsapp-widget-js" src=#', $v214Out )
 	&& false !== strpos( $v214Out, '[onclick]' )
 	&& false !== strpos( $v214Out, '[class*=faq-trigger]' )
+);
+
+$v218Html = '<!DOCTYPE html><html><head></head><body>'
+	. '<figure class="egc-team-card" data-full="/team.jpg"><img src="/team-sm.jpg"></figure>'
+	. '<div id="evc-proj-grid"><button class="load-more">More</button></div>'
+	. '<script defer data-no-optimize="1" data-cfasync="false" id="ps-gallery-js-js" src="https://example.test/x/p/emz7qy/assets/1c0c5vl"></script>'
+	. '<script data-no-optimize="1" data-no-defer="1" id="sync-guard-js" src="https://example.test/guard.js"></script>'
+	. '<script defer id="evg-home-preview-ui-js" src="https://example.test/x/tc/assets/1c2nnar"></script>'
+	. '<script defer id="evg-inquiry-modal-lazy-js" src="https://example.test/x/tc/assets/mpp51p"></script>'
+	. '<script defer id="evg-blog-load-more-js" src="https://example.test/x/tc/assets/1dnpu9l"></script>'
+	. '<script>(function(){var grid=document.getElementById("evc-proj-grid");if(grid)grid.addEventListener("click",function(){});})();</script>'
+	. '<script>window.gtag=function(){};gtag("js",new Date());</script>'
+	. '</body></html>';
+$v218Out = \FeatherCache\Opt\Js::process( $v218Html, array( 'js_mode' => 'delay', 'js_delay_timeout' => 12000, 'js_delay_exclude' => '' ) );
+check(
+	'v2.1.8/js: honors data-no-optimize/data-cfasync=false + data-no-defer, promotes preview-ui/modal/load-more handles to defer, keeps inline proj-grid, and skips capture block on live [data-full]',
+	1 === preg_match( '#<script defer data-no-optimize="1" data-cfasync="false" id="ps-gallery-js-js" src=#', $v218Out )
+	&& 1 === preg_match( '#<script data-no-optimize="1" data-no-defer="1" id="sync-guard-js" src=#', $v218Out )
+	&& 1 === preg_match( '#<script defer id="evg-home-preview-ui-js" src=#', $v218Out )
+	&& 1 === preg_match( '#<script defer id="evg-inquiry-modal-lazy-js" src=#', $v218Out )
+	&& 1 === preg_match( '#<script defer id="evg-blog-load-more-js" src=#', $v218Out )
+	&& 1 === preg_match( '#<script>\(function\(\)\{var grid=document\.getElementById\("evc-proj-grid"#', $v218Out )
+	&& false !== strpos( $v218Out, '[data-full],.egc-team-card' )
 );
 
 // Clean up all M1 test globals before end-of-suite serve-test.php seed.

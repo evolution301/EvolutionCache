@@ -1407,7 +1407,7 @@ final class Admin {
 								self::renderSwitchRow( 'img_lazy', '首屏外图片原生懒加载', '为首屏外图片添加 <code>loading="lazy" decoding="async"</code>，尊重 <code>skip-lazy</code> / <code>data-ec-keep</code>。', $s );
 								self::renderSwitchRow( 'img_dimensions', '全站图片 / SVG / 国旗补齐宽高', '自动探测本地光栅图与 SVG <code>viewBox</code> 补齐成对 <code>width</code> + <code>height</code> 锁死 CLS=0。', $s );
 								self::renderSwitchRow( 'img_sizes_fix', '自动纠偏异常 sizes 属性', '修正如 <code>(max-width:768px) 1400px</code> 等错误声明，防止移动端误下超大原图。', $s );
-								self::renderSwitchRow( 'img_avif_webp', '启用 AVIF / WebP 自动转码与交付', '后台自动扫描媒体库异步生成 AVIF/WebP（无需等访客访问、零阻塞 TTFB），就绪后通过 <code>&lt;picture style="display:contents"&gt;</code> 透明交付。', $s );
+								self::renderSwitchRow( 'img_avif_webp', '启用 AVIF / WebP 自动转码与交付', '后台自动扫描媒体库异步生成 AVIF/WebP（无需等访客访问、零阻塞 TTFB），就绪后通过零权重 <code>&lt;picture class="ec-pic"&gt;</code> 透明交付。', $s );
 								self::renderSwitchRow( 'img_resize', '多断点响应式转码 (384/480/768/1024w)', '配合 AVIF/WebP 后台队列生成多宽度变体；关闭时仅转码单张原宽图。', $s );
 								self::renderSwitchRow( 'embed_facade', 'YouTube/Vimeo 静态 Facade 与视频延载', '点击时才加载第三方 iframe（含 <code>referrerPolicy</code>），非 LCP 自动播放视频交互后挂载。', $s );
 								self::renderNumberRow( 'img_eager_count', '正文首屏急加载图片数', '除页头与主 LCP 外，正文中保留不懒加载的图片数量（0 – 10；页头 Logo 不占用名额）。', $s, 0, 10, '张' );

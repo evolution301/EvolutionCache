@@ -82,6 +82,7 @@ final class Js {
 		$autoDeferKeys    = array();
 		$onclickFns       = array();
 		$menuBootDeferred = false;
+		$uiModalDeferred  = false;
 		if ( 'delay' === $mode ) {
 			$pairInfo         = self::analyzeScriptPlan( $html, $delayExcludes );
 			$pairedInlineIds  = $pairInfo['paired'];
@@ -89,6 +90,7 @@ final class Js {
 			$autoDeferKeys    = $pairInfo['auto_defer'];
 			$onclickFns       = $pairInfo['onclick_fns'];
 			$menuBootDeferred = ! empty( $pairInfo['menu_deferred'] );
+			$uiModalDeferred  = ! empty( $pairInfo['modal_deferred'] );
 		}
 
 		$delayed = 0;
@@ -106,7 +108,7 @@ final class Js {
 
 		// Pass 3: Inject compact high-compatibility delay runtime (+ ATF .elementor-invisible guard when needed) before final </body>.
 		if ( 'delay' === $mode && $delayed > 0 ) {
-			$runtime = self::buildRuntime( $timeout, $menuBootDeferred );
+			$runtime = self::buildRuntime( $timeout, $menuBootDeferred, $uiModalDeferred );
 			if ( false !== stripos( $html, 'elementor-invisible' ) ) {
 				$runtime = self::buildElementorInvisibleGuard() . $runtime;
 			}
@@ -177,7 +179,8 @@ final class Js {
 					|| 0 === strpos( $id, 'ec-' )
 					|| 'feathercache-delay' === $id;
 
-				$isExcluded = $explicitKeep;
+				$hasBlocking = self::hasEcosystemNoDefer( $parsed['attrs'] );
+				$isExcluded  = $explicitKeep || self::hasEcosystemNoDelay( $parsed['attrs'] );
 				if ( ! $isExcluded && $hasWpcf7Form && ( 'wp-hooks-js' === $id || 'wp-i18n-js' === $id ) ) {
 					$isExcluded = true;
 				}
@@ -214,7 +217,7 @@ final class Js {
 					'type'         => $type,
 					'hasAsync'     => isset( $parsed['attrs']['async'] ),
 					'hasDefer'     => isset( $parsed['attrs']['defer'] ),
-					'hasBlocking'  => isset( $parsed['attrs']['data-ec-blocking'] ),
+					'hasBlocking'  => $hasBlocking,
 					'explicitKeep' => $explicitKeep,
 					'isExcluded'   => $isExcluded,
 				);
@@ -239,14 +242,19 @@ final class Js {
 
 		$autoDefer        = array();
 		$menuBootDeferred = false;
+		$uiModalDeferred  = false;
 		$depRegex         = '/\b(?:jQuery|elementorFrontend|elementorModules|EvgSwiper)\b|\$\s*\(|\$\./';
 		$homeHost  = function_exists( 'home_url' ) && function_exists( 'wp_parse_url' )
 			? strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) )
 			: '';
 
 		foreach ( $externalScripts as $sc ) {
-			$id = $sc['id'];
+			$id    = $sc['id'];
+			$token = $id . ' ' . $sc['srcLower'];
 			if ( $sc['isExcluded'] ) {
+				if ( preg_match( '/(?:lightbox|modal|popup|dialog|gallery|preview-ui|load-more)/i', $token ) ) {
+					$uiModalDeferred = true;
+				}
 				if ( '' !== $id ) {
 					$base = preg_replace( '/-js$/', '', $id );
 					if ( is_string( $base ) && '' !== $base ) {
@@ -268,11 +276,10 @@ final class Js {
 				continue;
 			}
 
-			$token = $id . ' ' . $sc['srcLower'];
-			if ( preg_match( '/(?:^|[\/_-])(?:jquery|elementor-frontend|elementor-pro-frontend|elementor-waypoints|swiper)(?:[._-]|$|\?)/i', $token ) ) {
+			if ( preg_match( '/(?:^|[\/_-])(?:jquery|elementor-frontend|elementor-pro-frontend|elementor-waypoints|swiper|gtag|gtm|analytics|fbevents|clarity|turnstile|recaptcha|hotjar|lintrk|ttq)(?:[._-]|$|\?)/i', $token ) ) {
 				continue;
 			}
-			if ( ! preg_match( '/(?:^|[\/_-])(?:trp-clickable(?:-[a-z0-9_-]+)?|trp-language-switcher|trp-switcher|hello-frontend|hello-theme-frontend|astra-theme-js|generate-menu|kadence-navigation|nav-menu|menu-toggle|header-menu|site-header-boot|header-boot|faq-accordion|accordion|factory-lightbox|img-lightbox|lightbox|showroom-slider|whatsapp-widget)(?:[._\-\s]|$|\?)/i', $token ) ) {
+			if ( ! preg_match( '/(?:^|[\/_-])(?:trp-clickable(?:-[a-z0-9_-]+)?|trp-language-switcher|trp-switcher|hello-frontend|hello-theme-frontend|astra-theme-js|generate-menu|kadence-navigation|nav-menu|menu-toggle|header-menu|site-header-boot|header-boot|site-header|faq-accordion|accordion|lightbox|modal|popup|dialog|drawer|gallery|slider|carousel|tabs|preview-ui|load-more|posts-grid|back-top|hero-lcp|whatsapp-widget)(?:[._\-\s]|$|\?)/i', $token ) ) {
 				continue;
 			}
 
@@ -334,17 +341,21 @@ final class Js {
 			if ( preg_match( '/(?:hello-frontend|hello-theme-frontend|astra-theme-js|generate-menu|kadence-navigation|nav-menu|menu-toggle|header-menu|site-header-boot|header-boot)/i', $token ) ) {
 				$menuBootDeferred = true;
 			}
+			if ( preg_match( '/(?:lightbox|modal|popup|dialog|gallery|preview-ui|load-more)/i', $token ) ) {
+				$uiModalDeferred = true;
+			}
 			foreach ( $pairedIds as $pid ) {
 				$paired[ $pid ] = true;
 			}
 		}
 
 		return array(
-			'paired'        => $paired,
-			'has_after'     => $hasAfter,
-			'auto_defer'    => $autoDefer,
-			'onclick_fns'   => $onclickFns,
-			'menu_deferred' => $menuBootDeferred,
+			'paired'         => $paired,
+			'has_after'      => $hasAfter,
+			'auto_defer'     => $autoDefer,
+			'onclick_fns'    => $onclickFns,
+			'menu_deferred'  => $menuBootDeferred,
+			'modal_deferred' => $uiModalDeferred,
 		);
 	}
 
@@ -408,11 +419,50 @@ final class Js {
 		if ( preg_match( '/\b(?:gtag|dataLayer|fbq|ttq|clarity|_hmt|lintrk|grecaptcha|turnstile|XMLHttpRequest|sendBeacon)\b/i', $body ) ) {
 			return false;
 		}
-		// 2) Tiny (<=16KB) pure-DOM interactive UI widget script (FAQ/accordion/lightbox/modal/slider/carousel/gallery/tabs/file-slot).
+		// 2) Tiny (<=16KB) pure-DOM interactive UI widget script (FAQ/accordion/lightbox/modal/slider/carousel/gallery/grid-hover/tabs/file-slot).
 		if ( $len <= 16384
 			&& preg_match( '/\b(?:addEventListener|onclick)\b/', $body )
-			&& preg_match( '/(?:faq|accordion|lightbox|modal|drawer|slider|carousel|gallery|data-evg-add-file|aria-expanded)/i', $body ) ) {
+			&& preg_match( '/(?:faq|accordion|lightbox|modal|popup|dialog|drawer|slider|carousel|gallery|luxury-grid|ix-stage|proj-grid|load-more|team-card|partners-track|marquee|data-evg-add-file|aria-expanded)/i', $body ) ) {
 			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Standard WordPress ecosystem attributes opting a script out of JS delay
+	 * (WP Rocket / LiteSpeed / Perfmatters / WP Meteor / Autoptimize / Rocket Loader).
+	 *
+	 * @param array<string,array{name:string,value:?string}> $attrs
+	 */
+	private static function hasEcosystemNoDelay( array $attrs ): bool {
+		foreach ( array( 'data-no-optimize', 'data-no-delay', 'data-perfmatters-no-delay', 'data-wpmeteor-nooptimize' ) as $k ) {
+			if ( isset( $attrs[ $k ] ) ) {
+				$v = strtolower( trim( (string) ( $attrs[ $k ]['value'] ?? '' ) ) );
+				if ( '' === $v || '1' === $v || 'true' === $v || 'yes' === $v ) {
+					return true;
+				}
+			}
+		}
+		if ( isset( $attrs['data-cfasync'] ) && 'false' === strtolower( trim( (string) ( $attrs['data-cfasync']['value'] ?? '' ) ) ) ) {
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Attributes opting an external script out of automatic `defer` promotion.
+	 *
+	 * @param array<string,array{name:string,value:?string}> $attrs
+	 */
+	private static function hasEcosystemNoDefer( array $attrs ): bool {
+		if ( isset( $attrs['data-ec-blocking'] ) || isset( $attrs['data-pagespeed-no-defer'] ) ) {
+			return true;
+		}
+		if ( isset( $attrs['data-no-defer'] ) ) {
+			$v = strtolower( trim( (string) ( $attrs['data-no-defer']['value'] ?? '' ) ) );
+			if ( '' === $v || '1' === $v || 'true' === $v || 'yes' === $v ) {
+				return true;
+			}
 		}
 		return false;
 	}
@@ -464,14 +514,16 @@ final class Js {
 			|| 'feathercache-delay' === $id
 			|| $isTinyNoTransBoot;
 
-		// Defer mode: add `defer` to blocking external classic scripts (respecting data-ec-keep!).
+		$hasBlocking = self::hasEcosystemNoDefer( $parsed['attrs'] );
+
+		// Defer mode: add `defer` to blocking external classic scripts (respecting data-ec-keep & data-no-defer!).
 		if ( 'defer' === $mode ) {
 			if ( null !== $src && '' !== $src
 				&& ! $explicitKeep
+				&& ! $hasBlocking
 				&& in_array( $type, self::CLASSIC_JS_TYPES, true )
 				&& ! isset( $parsed['attrs']['async'] )
 				&& ! isset( $parsed['attrs']['defer'] )
-				&& ! isset( $parsed['attrs']['data-ec-blocking'] )
 			) {
 				$parsed['attrs']['defer'] = array( 'name' => 'defer', 'value' => null );
 				return SafeScanner::buildOpenTag( $parsed ) . $body . '</script>';
@@ -484,7 +536,7 @@ final class Js {
 			return $full; // Empty inline tag.
 		}
 
-		$isExcluded = $explicitKeep;
+		$isExcluded = $explicitKeep || self::hasEcosystemNoDelay( $parsed['attrs'] );
 
 		// Always keep synchronous Google Consent Mode default initialization (prevents GDPR race),
 		// CF7 core wp-hooks / wp-i18n primitives (when paired), and zero-dependency [onclick]/FAQ inline UI scripts.
@@ -540,11 +592,11 @@ final class Js {
 		if ( $isExcluded || $isAutoDeferred ) {
 			if ( null !== $src && '' !== $src
 				&& ! $explicitKeep
+				&& ! $hasBlocking
 				&& ! isset( $hasAfterOwners[ $id ] )
 				&& in_array( $type, self::CLASSIC_JS_TYPES, true )
 				&& ! isset( $parsed['attrs']['async'] )
 				&& ! isset( $parsed['attrs']['defer'] )
-				&& ! isset( $parsed['attrs']['data-ec-blocking'] )
 			) {
 				$parsed['attrs']['defer'] = array( 'name' => 'defer', 'value' => null );
 				return SafeScanner::buildOpenTag( $parsed ) . $body . '</script>';
@@ -609,10 +661,11 @@ final class Js {
 	 * Build the compact zero-eval delay scheduler runtime.
 	 * Emits setTimeout ONLY when $timeout > 0 (fixes v1.3.3 setTimeout(e,0) bug!).
 	 */
-	private static function buildRuntime( int $timeout, bool $menuBootDeferred = false ): string {
+	private static function buildRuntime( int $timeout, bool $menuBootDeferred = false, bool $uiModalDeferred = false ): string {
 		// Only schedule fallback timeout when strictly > 0 (default 12000ms; 0 = pure interaction).
 		$timerJs       = ( $timeout > 0 ) ? ( 'var tm=setTimeout(go,' . $timeout . ');' ) : 'var tm=0;';
 		$skipLiveMenu  = $menuBootDeferred ? 'if(t.closest(".mobile-toggle,.menu-toggle,#mobileToggleBtn")&&!t.closest(".elementor-widget"))return null;' : '';
+		$skipLiveModal = $uiModalDeferred ? 'if(t.closest("[data-full],.egc-team-card,.fs-item,.egc-cert-item,.js-open-modal,a[href*=\'#contact\'],[class*=load-more]")&&!t.closest(".elementor-widget"))return null;' : '';
 
 		return '<script id="ec-delay-rt" data-ec-keep>!function(){'
 			. '"use strict";'
@@ -622,15 +675,16 @@ final class Js {
 			. 'function ic(t){if(t&&t.nodeType===3)t=t.parentElement;if(!t||!t.closest)return null;'
 			. 'if(t.closest(".ec-facade,summary"))return null;'
 			. $skipLiveMenu
+			. $skipLiveModal
 			. 'var oc=t.closest("[onclick]");if(oc)return ndOc(oc)?oc:null;'
 			. 'var a=t.closest("a[href]");'
 			. 'if(a){var h=(a.getAttribute("href")||"").trim();'
 			. 'var tog=(h===""||h==="#"||h.indexOf("javascript:")===0)'
-			. '||(a.matches&&a.matches("[aria-haspopup],[role=tab],.dropdown-toggle,.menu-toggle,.sub-menu-toggle,.ast-menu-toggle,.elementor-menu-toggle,.trp-ls-shortcode-disabled-language,[data-toggle],[data-bs-toggle],[data-wp-on--click]"))'
+			. '||(a.matches&&a.matches("[aria-haspopup],[role=tab],.dropdown-toggle,.menu-toggle,.sub-menu-toggle,.ast-menu-toggle,.elementor-menu-toggle,.trp-ls-shortcode-disabled-language,[data-toggle],[data-bs-toggle],[data-wp-on--click],[data-elementor-open-lightbox],[data-lightbox],[data-fancybox],.js-open-modal"))'
 			. '||!!a.closest(".trp-ls-shortcode-current-language,.trp-current-language-item__wrapper");'
 			. 'return tog?a:null}'
 			. 'if(t.closest(".faq-trigger,[class*=faq-trigger],[class*=accordion-trigger],[id*=slider] button,[class*=slider] button,.next-btn,.prev-btn,[data-evg-add-file]")&&!t.closest(".elementor-widget"))return null;'
-			. 'var e=t.closest("button,[role=button],[role=tab],.menu-toggle,.sub-menu-toggle,.ast-menu-toggle,.elementor-menu-toggle,.wp-block-navigation__responsive-container-open,.wp-block-navigation-submenu__toggle,.dropdown-toggle,.elementor-tab-title,[data-wp-on--click],[aria-haspopup],[aria-expanded],[aria-controls],[data-toggle],[data-bs-toggle],.trp-shortcode-arrow,.trp-current-language-item__wrapper,.trp-ls-shortcode-current-language,.trp-ls-shortcode-disabled-language,.trp-shortcode-switcher__wrapper,.trp-shortcode-overlay,.trp-language-switcher,a[href=\'#\'],a[href=\'\'],a[href^=\'javascript:\']");'
+			. 'var e=t.closest("button,[role=button],[role=tab],.menu-toggle,.sub-menu-toggle,.ast-menu-toggle,.elementor-menu-toggle,.wp-block-navigation__responsive-container-open,.wp-block-navigation-submenu__toggle,.dropdown-toggle,.elementor-tab-title,[data-wp-on--click],[aria-haspopup],[aria-expanded],[aria-controls],[data-toggle],[data-bs-toggle],[data-full],[data-lightbox],[data-fancybox],[data-elementor-open-lightbox],.js-open-modal,.trp-shortcode-arrow,.trp-current-language-item__wrapper,.trp-ls-shortcode-current-language,.trp-ls-shortcode-disabled-language,.trp-shortcode-switcher__wrapper,.trp-shortcode-overlay,.trp-language-switcher,a[href=\'#\'],a[href=\'\'],a[href^=\'javascript:\']");'
 			. 'if(!e)return null;'
 			. 'if(e.tagName==="BUTTON"){var bt=(e.getAttribute("type")||"").toLowerCase();if(bt==="submit"||(!bt&&e.form))return null}'
 			. 'if((e.tagName==="INPUT"&&(e.type||"").toLowerCase()!=="button")||e.tagName==="TEXTAREA"||e.tagName==="SELECT")return null;'
