@@ -15,7 +15,7 @@
 [30 秒上手](#一30-秒上手装上就能跑) ·
 [3 档模式怎么选](#二不懂技术别乱点3-档一键模式) ·
 [异常 3 步止血与 AI 自愈](#三页面出问题怎么办3-步止血--ai-自动精修) ·
-[推荐 VPS 搭档](#四推荐搭档一键-vps-建站与迁站工具包) ·
+[官方黄金搭档（多语言 + VPS）](#四evolution-suite-官方黄金搭档多语言--一键建站) ·
 [工程架构与开发者文档](#五工程架构与技术原理开发者参考)
 
 </div>
@@ -89,14 +89,22 @@ EvolutionCache 从第一行代码起就按真实业务体验设计：
 
 ---
 
-## 四、推荐搭档：一键 VPS 建站与迁站工具包
+## 四、Evolution Suite 官方黄金搭档（多语言 + 一键建站）
 
-还没有独立高速 VPS，或者正打算把网站从 Cloudways / Hostinger / SiteGround 迁到更便宜、更快的独立服务器？推荐搭配我们同系列的官方开源工具包：
+`EvolutionCache` 属于 **Evolution Suite（Evolution301）** 现代 WordPress 独立站基础设施套件，推荐与同门官方开源项目组合使用，**底层原生打通、零冲突开箱满血**：
 
-👉 **[evolution301/wp-vps-migration-kit（点击前往）](https://github.com/evolution301/wp-vps-migration-kit)**
+### 1. 同门多语言兄弟：👉 **[evolution301/EvolutionTranslate（点击前往）](https://github.com/evolution301/EvolutionTranslate)**
+**专为外贸独立站与 Google 多语高收录打造的 AI 原生整页语义多语言插件** —— 与 `EvolutionCache` 共享同一套 `Evolution Suite VI 2.0` 后台设计，并在内核层做了 **5 项深度原生握手**，彻底告别传统翻译插件拖垮缓存与串语种的顽疾：
+- **前台 `0` 次 SQL 查询（`O(1)` 编译态快照）**：与 `EvolutionCache` 的零拷贝整页缓存形成双重加速，外语目录页（`/es/`、`/ar/`、`/ru/` 等）同样稳定跑出 PageSpeed 双 98–100 分；
+- **语种目录前缀自动共享**：`EvolutionCache` `Dropin` 原生优先读取 `EvolutionTranslate` 语种配置，后台增删语种保存即刻同步 `config.json`，预热器自动发现并预热全部外语页；
+- **零 SQL 精准按页清缓存**：AI 精翻或人工校对保存译文时，自动调用 `EvolutionCache` `PurgeIndex::purgeUrls()` 精准清理该页的桌面+手机+对应语种变体，绝不误伤整站缓存；
+- **首屏切换器与移动端零误伤**：内联切换器 JS/CSS 原生自带 `data-ec-keep="1"` 与 `.evot-switcher` 豁免，无论桌面端还是手机端（Header 汉堡左侧 / 左下角悬浮）均不被 JS 延迟或 Critical CSS 误伤；
+- **95% Google 收录门禁 + 全系 AI Agent 接管**：未满 `95%` 覆盖率自动 `noindex` 护盘；开放 REST API 原生支持 Antigravity（反重力）、Claude Code（CC）、Codex、ZCode、DSH、Cursor 等任意 AI 助手零 API 费接管。
 
+### 2. 一键 VPS 建站与迁站工具包：👉 **[evolution301/wp-vps-migration-kit（点击前往）](https://github.com/evolution301/wp-vps-migration-kit)**
+还没有独立高速 VPS，或者正打算把网站从 Cloudways / Hostinger / SiteGround 迁到更便宜、更快的独立服务器？
 - **一句指令全自动建站**：自动编排 **VPS + 1Panel + Docker（WordPress + MariaDB + Redis + PHP OPcache/JIT）+ Cloudflare**，支持全新建站、一机多站自动端口隔离，以及对老主机全程只读的服务器对服务器（S2S）高速迁移；
-- **为 EvolutionCache 量身打通底层**：内置**直连容器端口的系统 WP-Cron**（绕开 80 端口 301 与 Cloudflare 403 拦截）与自动避让的通用 `mu-plugin`，装上 **EvolutionCache** 即可 24 小时稳跑后台预热、AVIF/WebP 队列与双 100 加速。
+- **为 EvolutionCache + EvolutionTranslate 量身打通底层**：内置**直连容器端口的系统 WP-Cron**（绕开 80 端口 301 与 Cloudflare 403 拦截）与自动避让的通用 `mu-plugin`，24 小时稳跑后台预热、AVIF/WebP 队列与多语种异步翻译。
 
 ---
 
