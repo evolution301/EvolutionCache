@@ -1,6 +1,7 @@
-/* EvolutionCache v2.0 Admin Control Surface Script
- * CSP-safe (zero inline handlers), zero external dependencies, RTL-aware tabs,
- * dirty-state Sticky Save Bar, API key reveal/copy, live Warmer REST polling.
+/* EvolutionCache v2.3.0 Admin Control Surface Script (VI 2.0 + MWG Tabs)
+ * CSP-safe (zero inline handlers), zero external dependencies, RTL-aware tabs
+ * (`focusgroupstart`, `hidden="until-found"`, `beforematch`), dirty-state Sticky
+ * Save Bar, API key reveal/copy, live Warmer & Image Queue REST polling.
  */
 (function () {
 	'use strict';
@@ -60,7 +61,7 @@
 		document.body.removeChild(ta);
 	}
 
-	/* ---------- 1. Tabs with URL ?tab= & _wp_http_referer sync + RTL Arrow keys ---------- */
+	/* ---------- 1. Tabs (Apple Segmented Pill Track + hidden="until-found" + beforematch) ---------- */
 
 	function initTabs() {
 		var tablist = document.querySelector('.ec-tablist');
@@ -99,6 +100,21 @@
 			}
 		}
 
+		function scrollTabIntoView(tabEl) {
+			if (!tabEl || !tabEl.scrollIntoView) {
+				return;
+			}
+			try {
+				tabEl.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' });
+			} catch (e) {
+				try {
+					tabEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+				} catch (e2) {
+					// Ignore on legacy browsers.
+				}
+			}
+		}
+
 		function activateTab(tabName, moveFocus) {
 			var found = null;
 			for (var i = 0; i < tabs.length; i++) {
@@ -107,13 +123,20 @@
 				t.setAttribute('aria-selected', isMatch ? 'true' : 'false');
 				t.tabIndex = isMatch ? 0 : -1;
 				if (isMatch) {
+					t.setAttribute('focusgroupstart', '');
 					found = t;
+				} else {
+					t.removeAttribute('focusgroupstart');
 				}
 			}
 			for (var j = 0; j < panels.length; j++) {
 				var p = panels[j];
 				var show = p.getAttribute('data-ec-panel') === tabName;
-				p.classList.toggle('ec-panel-hidden', !show);
+				if (show) {
+					p.removeAttribute('hidden');
+				} else {
+					p.setAttribute('hidden', 'until-found');
+				}
 				p.setAttribute('aria-hidden', show ? 'false' : 'true');
 			}
 			if (saveBar) {
@@ -121,8 +144,11 @@
 				saveBar.classList.toggle('ec-panel-hidden', !needsSave);
 			}
 			updateRefererInputs(tabName);
-			if (moveFocus && found) {
-				found.focus();
+			if (found) {
+				scrollTabIntoView(found);
+				if (moveFocus) {
+					found.focus();
+				}
 			}
 		}
 
@@ -166,13 +192,25 @@
 			}
 		});
 
+		// Sync browser Ctrl+F `beforematch` reveal on `hidden="until-found"` panels.
+		for (var k = 0; k < panels.length; k++) {
+			(function (panel) {
+				panel.addEventListener('beforematch', function () {
+					var target = panel.getAttribute('data-ec-panel');
+					if (target) {
+						activateTab(target, false);
+					}
+				});
+			})(panels[k]);
+		}
+
 		// Sync initial _wp_http_referer on load so stale fc-msg params are never replayed on Save.
 		var initialTab = tablist.querySelector('[role="tab"][aria-selected="true"]');
 		if (initialTab && initialTab.getAttribute('data-ec-tab')) {
 			updateRefererInputs(initialTab.getAttribute('data-ec-tab'));
 		}
 
-		// Quick-jump links from Overview cards to Cache/Frontend tabs.
+		// Quick-jump links from Overview cards to Cache/Frontend/AI tabs.
 		document.addEventListener('click', function (ev) {
 			var jumper = ev.target && ev.target.closest ? ev.target.closest('[data-ec-jump-tab]') : null;
 			if (!jumper) {
@@ -434,7 +472,6 @@
 							attempted.push(u);
 						})
 						.catch(function () {
-							// Count network failures as attempted so server increments retry count toward MAX_RETRIES.
 							attempted.push(u);
 						})
 						.then(function () {
@@ -454,7 +491,6 @@
 							attempted.push(u);
 						})
 						.catch(function () {
-							// Count network failures as attempted so server increments retry count toward MAX_RETRIES.
 							attempted.push(u);
 						});
 				})

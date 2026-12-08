@@ -94,9 +94,9 @@ final class Admin {
 			wp_add_inline_style(
 				'admin-bar',
 				'#wpadminbar #wp-admin-bar-evolutioncache > .ab-item .ab-icon::before{content:"\\f311";top:2px}'
-				. '#wpadminbar #wp-admin-bar-evolutioncache.ec-ab-safe > .ab-item{background:#b45309 !important;color:#fff !important}'
-				. '#wpadminbar #wp-admin-bar-evolutioncache.ec-ab-safe > .ab-item .ab-icon::before{color:#fde68a !important}'
-				. '#wpadminbar #wp-admin-bar-evolutioncache-safe-mode > .ab-item{color:#fbbf24 !important;font-weight:600}'
+				. '#wpadminbar #wp-admin-bar-evolutioncache.ec-ab-safe > .ab-item{background:#D97706 !important;color:#FFFFFF !important}'
+				. '#wpadminbar #wp-admin-bar-evolutioncache.ec-ab-safe > .ab-item .ab-icon::before{color:#FEF3C7 !important}'
+				. '#wpadminbar #wp-admin-bar-evolutioncache-safe-mode > .ab-item{color:#FBBF24 !important;font-weight:600}'
 			);
 		}
 	}
@@ -114,9 +114,9 @@ final class Admin {
 		if ( '' === $toast ) {
 			return;
 		}
-		echo '<div id="ec-fe-toast" role="status" aria-live="polite" style="position:fixed;inset-block-end:20px;inset-inline-end:20px;z-index:100001;max-inline-size:380px;display:flex;align-items:center;gap:12px;padding:12px 16px;background:#ffffff;color:#1d2327;border:1px solid #b8e3c7;border-inline-start:4px solid #00a32a;border-radius:8px;box-shadow:0 12px 30px rgba(16,24,40,.14);font:500 13px/1.45 -apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif">'
+		echo '<div id="ec-fe-toast" role="status" aria-live="polite" style="position:fixed;inset-block-end:20px;inset-inline-end:20px;z-index:100001;max-inline-size:380px;display:flex;align-items:center;gap:12px;padding:12px 16px;background:#09090B;color:#FFFFFF;border:1px solid rgba(255,255,255,0.12);border-inline-start:3px solid #0284C7;border-radius:10px;box-shadow:0 16px 36px rgba(9,9,11,0.24);font:500 13px/1.45 -apple-system,BlinkMacSystemFont,\'Inter\',\'Segoe UI\',sans-serif">'
 			. '<span style="flex:1 1 auto">' . esc_html( $toast ) . '</span>'
-			. '<button type="button" id="ec-fe-toast-close" aria-label="关闭提示" style="appearance:none;border:0;background:transparent;color:#50575e;cursor:pointer;font-size:18px;line-height:1;padding:2px 6px;border-radius:4px">&times;</button>'
+			. '<button type="button" id="ec-fe-toast-close" aria-label="关闭提示" style="appearance:none;border:0;background:transparent;color:#A1A1AA;cursor:pointer;font-size:18px;line-height:1;padding:2px 6px;border-radius:4px">&times;</button>'
 			. '</div>'
 			. '<script id="ec-fe-toast-js" data-ec-keep>(function(){var t=document.getElementById("ec-fe-toast"),b=document.getElementById("ec-fe-toast-close");if(!t)return;var rm=function(){if(t&&t.parentNode)t.parentNode.removeChild(t)};if(b)b.addEventListener("click",rm);window.setTimeout(rm,5000)})();</script>';
 	}
@@ -364,20 +364,40 @@ final class Admin {
 	}
 
 	/**
-	 * Register top-level WP Admin menu with a pure-fill black SVG data-URI icon
-	 * (compatible with WP svg-painter.js across all 9 admin color schemes).
+	 * V5 Architectural Hairline Seal SVG (20x20 monochrome data-URI for WP Admin sidebar).
+	 * Twin sibling to EvolutionTranslate's sidebar seal with subtle titanium-tinted partner stamp.
+	 */
+	private static function menuIconDataUri(): string {
+		$svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none">'
+			. '<rect x="2" y="2" width="16" height="16" stroke="#a7aaad" stroke-width="1.5"/>'
+			. '<path d="M5.5 6.5h9M5.5 10h5.5M5.5 13.5h9" stroke="#a7aaad" stroke-width="1.5"/>'
+			. '<rect x="12.5" y="8.5" width="3" height="3" fill="#a7aaad" fill-opacity="0.55"/>'
+			. '</svg>';
+		return 'data:image/svg+xml;base64,' . base64_encode( $svg ); // phpcs:ignore
+	}
+
+	/**
+	 * V5 Architectural Hairline Seal SVG (38x38 Masthead emblem with Titanium #52525B partner square).
+	 */
+	public static function brandSealSvg( int $size = 38 ): string {
+		return '<svg viewBox="0 0 36 36" width="' . $size . '" height="' . $size . '" fill="none" aria-hidden="true">'
+			. '<rect x="1.5" y="1.5" width="33" height="33" rx="4" fill="#FFFFFF" stroke="#09090B" stroke-width="1.6"/>'
+			. '<path d="M9.5 11.8h17M9.5 18h10.5M9.5 24.2h17" stroke="#09090B" stroke-width="1.85"/>'
+			. '<rect x="22.5" y="15.4" width="5.2" height="5.2" fill="#52525B"/>'
+			. '</svg>';
+	}
+
+	/**
+	 * Register top-level WP Admin menu with the Evolution Suite V5 monochrome SVG seal.
 	 */
 	public static function menu(): void {
-		$svg  = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path fill="black" d="M11.6 1.5L4.2 10.6h4.9L7.9 18.5l7.9-9.7h-4.9l.7-7.3z"/></svg>';
-		$icon = 'data:image/svg+xml;base64,' . base64_encode( $svg ); // phpcs:ignore
-
 		add_menu_page(
 			'EvolutionCache',
 			'EvolutionCache',
 			'manage_options',
 			self::PAGE,
 			array( __CLASS__, 'render' ),
-			$icon,
+			self::menuIconDataUri(),
 			81
 		);
 	}
@@ -932,6 +952,11 @@ final class Admin {
 		$snapshot     = Options::getSnapshot();
 		$homeUrl      = Dropin::canonicalHomeUrl( '/' );
 		$noecHomeUrl  = add_query_arg( 'noec', '1', $homeUrl );
+		$langPrefixes = Dropin::detectLangPrefixes();
+		$evotOpt      = get_option( 'evolution_translate_settings', array() );
+		$evotActive   = defined( 'EVOT_VERSION' )
+			|| class_exists( '\\EvolutionTranslate\\Options' )
+			|| ( is_array( $evotOpt ) && ! empty( $evotOpt['target_langs'] ) && ( ! array_key_exists( 'enabled', $evotOpt ) || ! empty( $evotOpt['enabled'] ) ) );
 
 		// 6-state live status pill.
 		if ( $isSafeMode ) {
@@ -1053,52 +1078,82 @@ final class Admin {
 		<div class="wrap ec-wrap">
 			<div id="ec-sr-live" class="ec-sr-live" aria-live="polite" aria-atomic="true"></div>
 
-			<!-- Branded Masthead (zero .notice elements inside so WP common.js never relocates notices here) -->
+			<!-- Branded Masthead: V5 Seal + V1 Airy Dot Matrix + V2 Apple Segmented Pill Track (zero .notice inside) -->
 			<header class="ec-masthead">
-				<div class="ec-brand">
-					<span class="ec-brand-mark" aria-hidden="true">
-						<svg width="22" height="22" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M11.6 1.5L4.2 10.6h4.9L7.9 18.5l7.9-9.7h-4.9l.7-7.3z"/></svg>
-					</span>
-					<div class="ec-brand-copy">
-						<div class="ec-brand-title-row">
-							<h1 class="ec-title">EvolutionCache</h1>
-							<span class="ec-ver-badge ec-num">v<?php echo esc_html( FEATHERCACHE_VERSION ); ?></span>
-							<span class="ec-pill <?php echo esc_attr( $pillClass ); ?>">
-								<span class="ec-pill-dot" aria-hidden="true"></span><?php echo esc_html( $pillLabel ); ?>
-							</span>
+				<div class="ec-masthead__top">
+					<div class="ec-brand">
+						<span class="ec-brand-mark" aria-hidden="true">
+							<?php echo self::brandSealSvg( 38 ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+						</span>
+						<div class="ec-brand-copy">
+							<div class="ec-brand-title-row">
+								<h1 class="ec-title">EvolutionCache</h1>
+								<span class="ec-ver-badge ec-num">v<?php echo esc_html( FEATHERCACHE_VERSION ); ?></span>
+								<span class="ec-pill <?php echo esc_attr( $pillClass ); ?>">
+									<span class="ec-pill-dot" aria-hidden="true"></span><?php echo esc_html( $pillLabel ); ?>
+								</span>
+								<?php if ( $evotActive ) : ?>
+									<span class="ec-pill ec-pill--ok">
+										<span class="ec-pill-dot" aria-hidden="true"></span>EvolutionTranslate 已握手
+									</span>
+								<?php endif; ?>
+							</div>
+							<p class="ec-brand-sub">面向现代 AI 建站 WordPress 的整页缓存与双 100 前端引擎 · 零外网请求 · 全链路 Fail-Open</p>
 						</div>
-						<p class="ec-brand-sub">面向现代 AI 建站 WordPress 的整页缓存与双 100 前端引擎 · 零外网请求 · 全链路 Fail-Open</p>
+					</div>
+
+					<div class="ec-masthead-actions">
+						<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
+							<input type="hidden" name="action" value="feathercache_flush">
+							<input type="hidden" name="ec_tab" value="<?php echo esc_attr( $activeTab ); ?>">
+							<?php wp_nonce_field( 'feathercache_flush' ); ?>
+							<button type="submit" class="button button-primary ec-btn">
+								<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.65"/><path d="M13.5 2.5v2.9h-2.9"/></svg>
+								<span>清空页面缓存</span>
+							</button>
+						</form>
+						<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
+							<input type="hidden" name="action" value="feathercache_warm">
+							<input type="hidden" name="ec_tab" value="<?php echo esc_attr( $activeTab ); ?>">
+							<?php wp_nonce_field( 'feathercache_warm' ); ?>
+							<button type="submit" class="button ec-btn">
+								<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.8 1.8L3.6 9h4l-.6 5.2L12.4 7h-4l.4-5.2z"/></svg>
+								<span>立即预热</span>
+							</button>
+						</form>
+						<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
+							<input type="hidden" name="action" value="feathercache_safe_mode">
+							<input type="hidden" name="mode" value="<?php echo $isSafeMode ? 'off' : 'on'; ?>">
+							<input type="hidden" name="ec_tab" value="<?php echo esc_attr( $activeTab ); ?>">
+							<?php wp_nonce_field( 'feathercache_safe_mode' ); ?>
+							<button type="submit" class="button ec-btn <?php echo $isSafeMode ? 'ec-btn-ok' : 'ec-btn-warn'; ?>">
+								<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2l5 2v3.8c0 3.1-2.1 5.3-5 6.2-2.9-.9-5-3.1-5-6.2V4l5-2z"/></svg>
+								<span><?php echo $isSafeMode ? '退出安全模式' : '紧急安全模式'; ?></span>
+							</button>
+						</form>
 					</div>
 				</div>
 
-				<div class="ec-masthead-actions">
-					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
-						<input type="hidden" name="action" value="feathercache_flush">
-						<input type="hidden" name="ec_tab" value="<?php echo esc_attr( $activeTab ); ?>">
-						<?php wp_nonce_field( 'feathercache_flush' ); ?>
-						<button type="submit" class="button button-primary ec-btn">
-							<svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M10 3a7 7 0 1 0 6.32 10.02l-1.8-.86A5 5 0 1 1 10 5v2.5l4-3.5L10 .5V3z"/></svg>
-							<span>清空页面缓存</span>
+				<!-- V2 Apple Segmented Pill Track (modern-web-guidance `tabs` compliant) -->
+				<div class="ec-pill-scroller">
+					<div class="ec-tablist" role="tablist" aria-label="EvolutionCache 功能导航" focusgroup="tablist nomemory">
+						<button type="button" role="tab" id="ec-tab-overview" aria-controls="ec-panel-overview" class="ec-tab" data-ec-tab="overview" aria-selected="<?php echo 'overview' === $activeTab ? 'true' : 'false'; ?>" tabindex="<?php echo 'overview' === $activeTab ? '0' : '-1'; ?>"<?php echo 'overview' === $activeTab ? ' focusgroupstart' : ''; ?>>
+							<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="2.2" width="4.6" height="4.6" rx="1"/><rect x="9.2" y="2.2" width="4.6" height="4.6" rx="1"/><rect x="2.2" y="9.2" width="4.6" height="4.6" rx="1"/><rect x="9.2" y="9.2" width="4.6" height="4.6" rx="1"/></svg>
+							<span>总览与快速控制</span>
 						</button>
-					</form>
-					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
-						<input type="hidden" name="action" value="feathercache_warm">
-						<input type="hidden" name="ec_tab" value="<?php echo esc_attr( $activeTab ); ?>">
-						<?php wp_nonce_field( 'feathercache_warm' ); ?>
-						<button type="submit" class="button ec-btn">
-							<svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M10.8 2.2c.2 2.4-1.3 3.8-2.3 5-1.1 1.3-2 2.4-2 4.3a3.5 3.5 0 0 0 7 0c0-1.6-.8-2.8-1.6-3.7-.3 1.2-1.1 1.8-1.9 1.8.8-1.6 1.5-4.3.8-7.4z"/></svg>
-							<span>立即预热</span>
+						<button type="button" role="tab" id="ec-tab-cache" aria-controls="ec-panel-cache" class="ec-tab" data-ec-tab="cache" aria-selected="<?php echo 'cache' === $activeTab ? 'true' : 'false'; ?>" tabindex="<?php echo 'cache' === $activeTab ? '0' : '-1'; ?>"<?php echo 'cache' === $activeTab ? ' focusgroupstart' : ''; ?>>
+							<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.1 2.24 2 5 2s5-.9 5-2V4"/><path d="M3 8c0 1.1 2.24 2 5 2s5-.9 5-2"/></svg>
+							<span>缓存与排除</span>
 						</button>
-					</form>
-					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ec-inline-form">
-						<input type="hidden" name="action" value="feathercache_safe_mode">
-						<input type="hidden" name="mode" value="<?php echo $isSafeMode ? 'off' : 'on'; ?>">
-						<input type="hidden" name="ec_tab" value="<?php echo esc_attr( $activeTab ); ?>">
-						<?php wp_nonce_field( 'feathercache_safe_mode' ); ?>
-						<button type="submit" class="button ec-btn <?php echo $isSafeMode ? 'ec-btn-ok' : 'ec-btn-warn'; ?>">
-							<span><?php echo $isSafeMode ? '退出安全模式' : '紧急安全模式'; ?></span>
+						<button type="button" role="tab" id="ec-tab-frontend" aria-controls="ec-panel-frontend" class="ec-tab" data-ec-tab="frontend" aria-selected="<?php echo 'frontend' === $activeTab ? 'true' : 'false'; ?>" tabindex="<?php echo 'frontend' === $activeTab ? '0' : '-1'; ?>"<?php echo 'frontend' === $activeTab ? ' focusgroupstart' : ''; ?>>
+							<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.8 1.8L3.6 9h4l-.6 5.2L12.4 7h-4l.4-5.2z"/></svg>
+							<span>加速开关与白名单</span>
 						</button>
-					</form>
+						<button type="button" role="tab" id="ec-tab-ai" aria-controls="ec-panel-ai" class="ec-tab" data-ec-tab="ai" aria-selected="<?php echo 'ai' === $activeTab ? 'true' : 'false'; ?>" tabindex="<?php echo 'ai' === $activeTab ? '0' : '-1'; ?>"<?php echo 'ai' === $activeTab ? ' focusgroupstart' : ''; ?>>
+							<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.2 4.5L1.8 8l3.4 3.5"/><path d="M10.8 4.5L14.2 8l-3.4 3.5"/><path d="M9.2 2.8L6.8 13.2"/></svg>
+							<span>AI 接管与开发者</span>
+						</button>
+					</div>
 				</div>
 			</header>
 
@@ -1154,7 +1209,7 @@ final class Admin {
 				<div class="ec-cron-notice" role="status">
 					<div class="ec-cron-notice-main">
 						<div class="ec-cron-notice-title">
-							<svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M10 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm1 11H9V9h2v4zm0-6H9V5h2v2z"/></svg>
+							<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 7.2v3.6"/><circle cx="8" cy="5" r="0.6" fill="currentColor" stroke="none"/></svg>
 							<span><?php echo esc_html( $cronTitle ); ?></span>
 						</div>
 						<p class="ec-cron-notice-desc"><?php echo esc_html( $cronBody ); ?></p>
@@ -1172,33 +1227,48 @@ final class Admin {
 				</div>
 			<?php endif; ?>
 
-			<!-- 4-Column Bento Telemetry Strip -->
+			<!-- P06=V1 Asymmetric Bento Telemetry Cockpit (1.55fr 1fr 1fr 1fr) -->
 			<section class="ec-bento" aria-label="运行遥测概览">
-				<!-- Card 1: Delivery & Compression -->
+				<!-- Card 1 (1.55fr Hero): Delivery, Compression & Multilingual Isolation -->
 				<article class="ec-kpi">
 					<div class="ec-kpi-head">
-						<span class="ec-kpi-label">交付与压缩层</span>
+						<div class="ec-kpi-head-left">
+							<span class="ec-icon-box" aria-hidden="true">
+								<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2L2 5.4 8 8.6l6-3.2L8 2.2z"/><path d="M2 8.2l6 3.2 6-3.2"/><path d="M2 11l6 3.2 6-3.2"/></svg>
+							</span>
+							<span class="ec-kpi-label">交付、压缩与多语种隔离</span>
+						</div>
+						<?php if ( ! empty( $langPrefixes ) ) : ?>
+							<span class="ec-chip ec-chip--on ec-num">
+								<span class="ec-chip-dot" aria-hidden="true"></span><?php echo esc_html( count( $langPrefixes ) . ' 语隔离' ); ?>
+							</span>
+						<?php endif; ?>
 					</div>
 					<div class="ec-kpi-chips">
 						<span class="ec-chip <?php echo ( $brAvail && ! empty( $s['brotli'] ) ) ? 'ec-chip--on' : ''; ?>">
-							Brotli L9: <?php echo $brAvail ? ( ! empty( $s['brotli'] ) ? '就绪' : '关闭' ) : '未装扩展'; ?>
+							<span class="ec-chip-dot" aria-hidden="true"></span>Brotli L9: <?php echo $brAvail ? ( ! empty( $s['brotli'] ) ? '就绪' : '关闭' ) : '未装扩展'; ?>
 						</span>
 						<span class="ec-chip <?php echo ! empty( $s['gzip'] ) ? 'ec-chip--on' : ''; ?>">
-							Gzip L9: <?php echo ! empty( $s['gzip'] ) ? '开启' : '关闭'; ?>
+							<span class="ec-chip-dot" aria-hidden="true"></span>Gzip L9: <?php echo ! empty( $s['gzip'] ) ? '开启' : '关闭'; ?>
 						</span>
 						<span class="ec-chip <?php echo ( $lsDetect && ! empty( $s['litespeed_bridge'] ) ) ? 'ec-chip--info' : ''; ?>">
-							LiteSpeed: <?php echo $lsDetect ? ( ! empty( $s['litespeed_bridge'] ) ? '已联动' : '已关闭' ) : '未检测'; ?>
+							<span class="ec-chip-dot" aria-hidden="true"></span>LiteSpeed: <?php echo $lsDetect ? ( ! empty( $s['litespeed_bridge'] ) ? '已联动' : '已关闭' ) : '未检测'; ?>
 						</span>
 					</div>
 					<div class="ec-kpi-meta ec-num">
-						TTL <?php echo esc_html( number_format_i18n( (int) $s['cache_ttl'] ) ); ?>s · SWR <?php echo esc_html( number_format_i18n( (int) $s['cache_swr'] ) ); ?>s
+						TTL <?php echo esc_html( number_format_i18n( (int) $s['cache_ttl'] ) ); ?>s · SWR <?php echo esc_html( number_format_i18n( (int) $s['cache_swr'] ) ); ?>s<?php if ( ! empty( $langPrefixes ) ) : ?> · 前缀 <span class="ec-mono">/<?php echo esc_html( implode( '/, /', array_slice( $langPrefixes, 0, 6 ) ) ); ?>/</span><?php endif; ?>
 					</div>
 				</article>
 
 				<!-- Card 2: Cache Storage Breakdown -->
 				<article class="ec-kpi">
 					<div class="ec-kpi-head">
-						<span class="ec-kpi-label">缓存磁盘占用</span>
+						<div class="ec-kpi-head-left">
+							<span class="ec-icon-box" aria-hidden="true">
+								<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="4.2" rx="4.8" ry="2"/><path d="M3.2 4.2v7.6c0 1.1 2.15 2 4.8 2s4.8-.9 4.8-2V4.2"/><path d="M3.2 8c0 1.1 2.15 2 4.8 2s4.8-.9 4.8-2"/></svg>
+							</span>
+							<span class="ec-kpi-label">缓存磁盘占用</span>
+						</div>
 						<span id="ec-stat-files" class="ec-chip ec-num"><?php echo esc_html( number_format_i18n( $stats['files'] ) ); ?> 文件</span>
 					</div>
 					<div id="ec-stat-bytes" class="ec-kpi-value ec-num"><?php echo esc_html( (string) size_format( (int) $stats['bytes'] ) ?: '0 B' ); ?></div>
@@ -1210,7 +1280,12 @@ final class Admin {
 				<!-- Card 3: Live Cursor Warmer Progress -->
 				<article class="ec-kpi">
 					<div class="ec-kpi-head">
-						<span class="ec-kpi-label">断点游标预热</span>
+						<div class="ec-kpi-head-left">
+							<span class="ec-icon-box" aria-hidden="true">
+								<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 8.5h2.4l1.8-4.5 2.6 8 1.8-3.5h3"/></svg>
+							</span>
+							<span class="ec-kpi-label">断点游标预热</span>
+						</div>
 						<span id="ec-warmer-pill" class="ec-pill <?php echo $wActive ? 'ec-pill--info' : 'ec-pill--muted'; ?>">
 							<span class="ec-pill-dot" aria-hidden="true"></span>
 							<span id="ec-warmer-pill-text"><?php echo $wActive ? '预热运行中' : '预热空闲'; ?></span>
@@ -1236,7 +1311,12 @@ final class Admin {
 				<!-- Card 4: Image Codecs & Async Queue -->
 				<article class="ec-kpi">
 					<div class="ec-kpi-head">
-						<span class="ec-kpi-label">图片编解码与队列</span>
+						<div class="ec-kpi-head-left">
+							<span class="ec-icon-box" aria-hidden="true">
+								<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6"/><circle cx="5.8" cy="6.2" r="1.1"/><path d="M13.8 10.6L10.6 7.4 5.2 13.2"/></svg>
+							</span>
+							<span class="ec-kpi-label">图片转码队列</span>
+						</div>
 						<span id="ec-img-pill" class="ec-pill <?php echo esc_attr( $imgPillClass ); ?>">
 							<span class="ec-pill-dot" aria-hidden="true"></span>
 							<span id="ec-img-pill-text"><?php echo esc_html( $imgPillLabel ); ?></span>
@@ -1245,10 +1325,10 @@ final class Admin {
 					<div class="ec-kpi-mid">
 						<div class="ec-kpi-chips">
 							<span class="ec-chip <?php echo ! empty( $imgStatus['avif'] ) ? 'ec-chip--on' : ''; ?>">
-								AVIF: <?php echo ! empty( $imgStatus['avif'] ) ? '可用' : '不支持'; ?>
+								<span class="ec-chip-dot" aria-hidden="true"></span>AVIF: <?php echo ! empty( $imgStatus['avif'] ) ? '可用' : '不支持'; ?>
 							</span>
 							<span class="ec-chip <?php echo ! empty( $imgStatus['webp'] ) ? 'ec-chip--on' : ''; ?>">
-								WebP: <?php echo ! empty( $imgStatus['webp'] ) ? '可用' : '不支持'; ?>
+								<span class="ec-chip-dot" aria-hidden="true"></span>WebP: <?php echo ! empty( $imgStatus['webp'] ) ? '可用' : '不支持'; ?>
 							</span>
 						</div>
 						<div class="ec-progress" role="progressbar" aria-label="图片转码进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="<?php echo esc_attr( (string) $imgBarPct ); ?>">
@@ -1265,30 +1345,9 @@ final class Admin {
 				</article>
 			</section>
 
-			<!-- 4 Semantic Tabs -->
-			<div class="ec-tabs-shell">
-				<div class="ec-tablist" role="tablist" aria-label="EvolutionCache 功能导航">
-					<button type="button" role="tab" id="ec-tab-overview" aria-controls="ec-panel-overview" class="ec-tab" data-ec-tab="overview" aria-selected="<?php echo 'overview' === $activeTab ? 'true' : 'false'; ?>" tabindex="<?php echo 'overview' === $activeTab ? '0' : '-1'; ?>">
-						<svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M3 3h6v6H3V3zm8 0h6v6h-6V3zM3 11h6v6H3v-6zm8 0h6v6h-6v-6z"/></svg>
-						<span>总览与快速控制</span>
-					</button>
-					<button type="button" role="tab" id="ec-tab-cache" aria-controls="ec-panel-cache" class="ec-tab" data-ec-tab="cache" aria-selected="<?php echo 'cache' === $activeTab ? 'true' : 'false'; ?>" tabindex="<?php echo 'cache' === $activeTab ? '0' : '-1'; ?>">
-						<svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M10 2C5.6 2 2 3.6 2 5.5v9C2 16.4 5.6 18 10 18s8-1.6 8-3.5v-9C18 3.6 14.4 2 10 2zm0 2c3.5 0 6 1.1 6 1.5S13.5 7 10 7 4 5.9 4 5.5 6.5 4 10 4zm0 12c-3.5 0-6-1.1-6-1.5V12c1.5.9 3.6 1.3 6 1.3s4.5-.4 6-1.3v2.5c0 .4-2.5 1.5-6 1.5z"/></svg>
-						<span>缓存与排除</span>
-					</button>
-					<button type="button" role="tab" id="ec-tab-frontend" aria-controls="ec-panel-frontend" class="ec-tab" data-ec-tab="frontend" aria-selected="<?php echo 'frontend' === $activeTab ? 'true' : 'false'; ?>" tabindex="<?php echo 'frontend' === $activeTab ? '0' : '-1'; ?>">
-						<svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M11.6 1.5L4.2 10.6h4.9L7.9 18.5l7.9-9.7h-4.9l.7-7.3z"/></svg>
-						<span>加速开关与白名单</span>
-					</button>
-					<button type="button" role="tab" id="ec-tab-ai" aria-controls="ec-panel-ai" class="ec-tab" data-ec-tab="ai" aria-selected="<?php echo 'ai' === $activeTab ? 'true' : 'false'; ?>" tabindex="<?php echo 'ai' === $activeTab ? '0' : '-1'; ?>">
-						<svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M6.3 5.3L1.6 10l4.7 4.7 1.4-1.4L4.4 10l3.3-3.3-1.4-1.4zm7.4 0l-1.4 1.4L15.6 10l-3.3 3.3 1.4 1.4 4.7-4.7-4.7-4.7zM11.4 3l-2.8 14h2l2.8-14h-2z"/></svg>
-						<span>AI 接管与开发者</span>
-					</button>
-				</div>
-			</div>
-
 			<!-- ==================== TAB 1: OVERVIEW & QUICK CONTROL ==================== -->
-			<section role="tabpanel" id="ec-panel-overview" aria-labelledby="ec-tab-overview" data-ec-panel="overview" aria-hidden="<?php echo 'overview' === $activeTab ? 'false' : 'true'; ?>" class="ec-stack <?php echo 'overview' === $activeTab ? '' : 'ec-panel-hidden'; ?>">
+			<section role="tabpanel" id="ec-panel-overview" aria-labelledby="ec-tab-overview" data-ec-panel="overview" aria-hidden="<?php echo 'overview' === $activeTab ? 'false' : 'true'; ?>" class="ec-tabpanel"<?php echo 'overview' === $activeTab ? '' : ' hidden="until-found"'; ?>>
+				<div class="ec-panel-inner ec-stack">
 				<!-- Card 1A: 3-Tier One-Click Presets & Emergency Stopgap -->
 				<div class="ec-card">
 					<div class="ec-card-head">
@@ -1370,7 +1429,7 @@ final class Admin {
 							<h2 class="ec-card-title">页面显示或按钮异常？3 步快速排查</h2>
 							<p class="ec-card-desc">无需卸载插件，30 秒定位并保住整站高分。</p>
 						</div>
-						<button type="button" class="button button-small" data-ec-jump-tab="ai">复制 AI 排障指令</button>
+						<button type="button" class="button button-small ec-btn" data-ec-jump-tab="ai">复制 AI 排障指令</button>
 					</div>
 					<div class="ec-card-body">
 						<div class="ec-steps-grid">
@@ -1560,11 +1619,12 @@ final class Admin {
 							<?php endforeach; ?>
 						</div>
 						<div class="ec-action-bar" style="margin-top:14px">
-							<button type="button" class="button button-small" data-ec-jump-tab="cache">调整缓存与排除</button>
-							<button type="button" class="button button-small" data-ec-jump-tab="frontend">调整加速开关与白名单</button>
+							<button type="button" class="button button-small ec-btn" data-ec-jump-tab="cache">调整缓存与排除</button>
+							<button type="button" class="button button-small ec-btn" data-ec-jump-tab="frontend">调整加速开关与白名单</button>
 						</div>
 					</div>
 				</details>
+				</div>
 			</section>
 
 			<!-- ==================== SINGLE SETTINGS FORM WRAPPING TAB 2 (CACHE) + TAB 3 (FRONTEND) ==================== -->
@@ -1572,7 +1632,8 @@ final class Admin {
 				<?php settings_fields( 'feathercache' ); ?>
 
 				<!-- ==================== TAB 2: CACHE & EXCLUSIONS ==================== -->
-				<section role="tabpanel" id="ec-panel-cache" aria-labelledby="ec-tab-cache" data-ec-panel="cache" aria-hidden="<?php echo 'cache' === $activeTab ? 'false' : 'true'; ?>" class="ec-stack <?php echo 'cache' === $activeTab ? '' : 'ec-panel-hidden'; ?>">
+				<section role="tabpanel" id="ec-panel-cache" aria-labelledby="ec-tab-cache" data-ec-panel="cache" aria-hidden="<?php echo 'cache' === $activeTab ? 'false' : 'true'; ?>" class="ec-tabpanel"<?php echo 'cache' === $activeTab ? '' : ' hidden="until-found"'; ?>>
+					<div class="ec-panel-inner ec-stack">
 					<div class="ec-guide-bar">
 						<span><strong>小白提示：</strong>绝大多数站点保持默认即可；只有某个页面不想被缓存（或单独出兼容问题）时，才需要把它填进右侧「排除缓存 URL」。</span>
 					</div>
@@ -1607,7 +1668,7 @@ final class Admin {
 							<?php
 							self::renderTextareaField( 'exclude_urls', '排除缓存 URL（每行一条）', '例如 <code>/checkout</code>、<code>/promo-page/</code> 或 <code>#正则#</code>。多语种站写 <code>/checkout</code> 会自动覆盖 <code>/ar/checkout/</code>。', $s, 4 );
 							?>
-							<div class="ec-radio-cards" role="radiogroup" aria-label="自动清除模式" style="border-block-start:1px solid #f0f0f1">
+							<div class="ec-radio-cards" role="radiogroup" aria-label="自动清除模式" style="border-block-start:1px solid var(--ec-border)">
 								<label class="ec-radio-card <?php echo 'smart' === $s['purge_mode'] ? 'is-selected' : ''; ?>" for="ec-opt-purge_mode-smart">
 									<input type="radio" id="ec-opt-purge_mode-smart" name="<?php echo esc_attr( $opt ); ?>[purge_mode]" value="smart" <?php checked( 'smart', $s['purge_mode'] ); ?>>
 									<span>
@@ -1681,13 +1742,15 @@ final class Admin {
 							</div>
 						</div>
 					</details>
+					</div>
 				</section>
 
 				<!-- ==================== TAB 3: FRONTEND SWITCHES & WHITELISTS ==================== -->
-				<section role="tabpanel" id="ec-panel-frontend" aria-labelledby="ec-tab-frontend" data-ec-panel="frontend" aria-hidden="<?php echo 'frontend' === $activeTab ? 'false' : 'true'; ?>" class="ec-stack <?php echo 'frontend' === $activeTab ? '' : 'ec-panel-hidden'; ?>">
+				<section role="tabpanel" id="ec-panel-frontend" aria-labelledby="ec-tab-frontend" data-ec-panel="frontend" aria-hidden="<?php echo 'frontend' === $activeTab ? 'false' : 'true'; ?>" class="ec-tabpanel"<?php echo 'frontend' === $activeTab ? '' : ' hidden="until-found"'; ?>>
+					<div class="ec-panel-inner ec-stack">
 					<div class="ec-guide-bar">
 						<span><strong>按排查高频排序：</strong>先看 ① <strong>JS 交互</strong>（按钮/弹窗/轮播），再看 ② <strong>CSS 排版</strong>，再看 ③ <strong>图片</strong>；低频专家参数已自动折叠。想整套切换档位？</span>
-						<button type="button" class="button button-small" data-ec-jump-tab="overview">回总览一键选档</button>
+						<button type="button" class="button button-small ec-btn" data-ec-jump-tab="overview">回总览一键选档</button>
 					</div>
 
 					<!-- Priority 1: JavaScript Execution & Whitelist -->
@@ -1721,7 +1784,7 @@ final class Admin {
 								</span>
 							</label>
 						</div>
-						<div style="border-block-start:1px solid #f0f0f1">
+						<div style="border-block-start:1px solid var(--ec-border)">
 							<?php
 							self::renderTextareaField( 'js_delay_exclude', 'JS 排除白名单（哪个插件交互失灵填这里）', '每行一个关键词（如 <code>swiper</code>、<code>wpforms</code>、<code>woocommerce</code>），支持匹配 <code>src</code> / <code>id</code> / 内联内容；命中的脚本自动降级 <code>defer</code> 并保护配套 <code>*-js-extra</code>。', $s, 3, "swiper\nwpforms" );
 							?>
@@ -1837,6 +1900,7 @@ final class Admin {
 							?>
 						</div>
 					</details>
+					</div>
 				</section>
 
 				<!-- Flush Bottom-Docked Sticky Save Bar (visible on cache & frontend tabs) -->
@@ -1852,7 +1916,8 @@ final class Admin {
 			</form>
 
 			<!-- ==================== TAB 4: AI & DEVELOPER ==================== -->
-			<section role="tabpanel" id="ec-panel-ai" aria-labelledby="ec-tab-ai" data-ec-panel="ai" aria-hidden="<?php echo 'ai' === $activeTab ? 'false' : 'true'; ?>" class="ec-stack <?php echo 'ai' === $activeTab ? '' : 'ec-panel-hidden'; ?>">
+			<section role="tabpanel" id="ec-panel-ai" aria-labelledby="ec-tab-ai" data-ec-panel="ai" aria-hidden="<?php echo 'ai' === $activeTab ? 'false' : 'true'; ?>" class="ec-tabpanel"<?php echo 'ai' === $activeTab ? '' : ' hidden="until-found"'; ?>>
+				<div class="ec-panel-inner ec-stack">
 				<!-- Card 4A: One-Click Copy AI Troubleshooting Prompt -->
 				<div class="ec-card ec-card--highlight">
 					<div class="ec-card-head">
@@ -2008,6 +2073,7 @@ final class Admin {
 						</div>
 					</div>
 				</details>
+				</div>
 			</section>
 		</div>
 		<?php

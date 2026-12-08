@@ -6,7 +6,7 @@
 
 *无脑安装即提速 · 3 档一键稳妥兜底 · 全网首个支持 AI 自主排障自愈的 WP 缓存插件*
 
-[![Version](https://img.shields.io/badge/版本-v2.2.1-2563eb?style=flat-square)](../../releases)
+[![Version](https://img.shields.io/badge/版本-v2.3.0-18181b?style=flat-square)](../../releases)
 [![WordPress](https://img.shields.io/badge/WordPress-5.8%2B-0f172a?style=flat-square)](https://wordpress.org/)
 [![PHP](https://img.shields.io/badge/PHP-7.4%20%7C%208.2%20%7C%208.4-4f46e5?style=flat-square)](https://www.php.net/)
 [![Privacy](https://img.shields.io/badge/零遥测%20·%20零外连%20·%20零授权码-16a34a?style=flat-square)](SECURITY.md)
@@ -28,7 +28,7 @@
 
 EvolutionCache 从第一行代码起就按真实业务体验设计：
 
-- **开箱即双 100**：默认参数已针对现代 AI 建站落地页、Elementor、Gutenberg、GeneratePress、Astra、Kadence、WooCommerce 以及 TranslatePress / WPML / Polylang 多语种（含阿拉伯语 RTL）调至最优，目标 PageSpeed 手机与桌面双 98–100 分。
+- **开箱即双 100**：默认参数已针对现代 AI 建站落地页、Elementor、Gutenberg、GeneratePress、Astra、Kadence、WooCommerce 以及 EvolutionTranslate / TranslatePress / WPML / Polylang 多语种（含阿拉伯语 RTL）调至最优，目标 PageSpeed 手机与桌面双 98–100 分。
 - **小白零门槛**：后台按高频业务顺位重排，日常只需看总览页的 **3 个大档位**；30 项低频底层参数默认折叠，不怕手误改坏。
 - **出事 3 秒止血**：WordPress 顶部黑条随时可点 **「紧急安全模式」**（纯静态缓存、零代码改写），自动保留独立配置快照，排完错一键无损还原。
 - **交给你的 AI 自己修**：内置 `?noec=1` 原样对比与可写 REST 调优接口，在后台一键复制排障指令发给 Cursor / Antigravity / Claude / Codex，AI 自己查源码、自己加精准白名单、自己清缓存验货。
@@ -111,14 +111,14 @@ EvolutionCache 从第一行代码起就按真实业务体验设计：
    `HtmlContext → Fonts → Css → Images / Embeds → Sections → A11y → Js → HeadInjector → minifyHtml`
    所有子模块均运行在独立 `try/catch` Fail-Open 边界内，任意异常自动无损回退原始 HTML，绝不白屏。
 
-### 2. 八大核心工程引擎（v2.2.1）
+### 2. 八大核心工程引擎（v2.3.0）
 
 | 工程模块 | 核心实现亮点 |
 |---|---|
 | **整页缓存与 SWR** | 纯体分离存储（`.meta.json` / `.html` / `.gz` / `.br`）、ETag 304 零正文响应、合并 `Vary`、Cloudflare 103 Early Hints `Link:` 头；SWR 过期先返旧页（严格 `private, no-store` 防 CDN 缓存陈旧页）+ 同源 HMAC 签名后台静默重建 |
 | **服务器与 CDN 协同** | 自动识别 Hostinger / LiteSpeed 发送 `X-LiteSpeed-Tag` / `X-LiteSpeed-Purge`（非 LiteSpeed 自动清理残留标记）；精准计算剩余 `s-maxage` + `Age`；语言 Cookie 视图自动降级 `private` 防 CDN 跨语种投毒；`?noec=1` 全链路锁死 `Cache-Control: no-store`、`CDN-Cache-Control: no-store`、`X-LiteSpeed-Cache-Control: no-cache` |
 | **零 SQL 精准失效与自驱预热** | SHA-256 反向索引 `PurgeIndex` 精准清理编辑页 + `/page/N/` + 多语种变体（WooCommerce 下单不误清全站）；多通道自驱游标预热（WP-Cron + FastCGI/LiteSpeed 响应后切片 + HMAC 环回自驱与冷却 + 后台协同），支持 100 子 Sitemap、CDATA、`hreflang` 与 DB 兜底发现，自动跳过已热页面 |
-| **通用 WP 与多语种治理** | 自动归一化 38 项 2026 广告/营销追踪参数（`srsltid`/`gad_source`/`gbraid`/`wbraid`/`ttclid`/`fbclid`/`utm_*` 等）；TranslatePress / WPML / Polylang 多语种目录与子目录 `home_base` 隔离，默认 `/cart` `/checkout` `/my-account` 自动覆盖多语种前缀；空购物车保持缓存；严禁公开缓存 `Set-Cookie: PHPSESSID` |
+| **通用 WP 与多语种治理** | 自动归一化 38 项 2026 广告/营销追踪参数（`srsltid`/`gad_source`/`gbraid`/`wbraid`/`ttclid`/`fbclid`/`utm_*` 等）；原生读取 **EvolutionTranslate**（零 TranslatePress 依赖）并兼容 TranslatePress / WPML / Polylang 多语种目录与子目录 `home_base` 隔离，默认 `/cart` `/checkout` `/my-account` 自动覆盖多语种前缀；空购物车保持缓存；严禁公开缓存 `Set-Cookie: PHPSESSID` |
 | **安全 HTML 与 CSS 引擎** | `WP_HTML_Tag_Processor` + O(N) 状态机屏蔽 `<script>`/`<style>`/`<noscript>`；O(N) 词法压缩完整保护 `calc()`、Tailwind 转义类、`:hover`、`@font-face` 分号与相对 `url()`；`<body>` 内联 `<style>` 原位保序；≤20KB 自动 Critical CSS 实现跨顶层与 `@media`/`@supports`/`@container` 的**双向碰撞闭包**（彻底消除 RTL/LTR 级联反转），支持 Mode B REST 推送与 CSP 友好 `media="print"` 兜底激活 |
 | **作用域 JS 延迟与反混淆** | 原位改写 `type="text/ec-delay"`（零 `<template>`/`<div>` 包装），严格作用域捕获并定向回放 `DOMContentLoaded`/`readystatechange`/`load`/`pageshow`（杜绝已执行脚本二次初始化双击互抵）；通过 `script_loader_tag` + `wp_inline_script_attributes` 在 WP Hide 混淆前捕获真实句柄；O(N) 词法安全跨 `<script>` 传递依赖闭包保活同源交互逻辑；被动 `scrollY > 40` 唤醒（Lighthouse TBT 保持 0ms） |
 | **智能 LCP 与 256 分桶转码** | 智能跳过页头 Logo / 国旗 / Elementor 隐藏节点锁定真实首屏 LCP，Slot 1 `imagesrcset` 预加载，纠偏异常 `sizes`，位图 + SVG `viewBox` 自动补齐 `width`/`height` 锁死 CLS=0；后台主动扫描并分片至 256 桶 `assets/img/{hh}/`（兼容旧平铺文件）异步生成多断点 AVIF/WebP；`<picture>` 附 `ec-pic-rt` 动态换图自卸守卫与重置安全权重；YouTube/Vimeo 静态 Facade |

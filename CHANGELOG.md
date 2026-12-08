@@ -3,6 +3,24 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.3.0] - 2026-12-08
+
+### Added / 新增
+- **Evolution Suite VI 2.0 Control Surface (`Admin.php` + `includes/Assets/admin.{css,js}`)**:
+  - Upgraded the WordPress admin console to **VI 2.0 (`V5` Leica Silver & Pure Monochrome)** matching sibling plugin EvolutionTranslate: 90% `#F4F4F5` silver substrate / `#FFFFFF` 12px floating cards / `#FAFAFA` recessed inputs, 9% `#09090B`/`#18181B` obsidian ink & primary actions (`17.1:1 AAA`), and 1% `6px` micro-signal status dots (`#0284C7` / `#D97706` / `#E11D48`) — zero green floods, zero blue/purple AI gradients, and zero color emojis.
+  - Adopted the **`V5` Architectural Hairline Seal** emblem (featuring the Titanium `#52525B` partner square distinguishing EvolutionCache from EvolutionTranslate's `#09090B` seal), `20×20` monochrome WP sidebar SVG, `V1` Airy Dot Matrix masthead accent, `1.65px` monochrome geometric stroke icons, and **`V1` Asymmetric Bento Cockpit** (`1.55fr 1fr 1fr 1fr`) with `tabular-nums`.
+  - Upgraded tab navigation to the **`V2` Apple Segmented Pill Track** following `modern-web-guidance` (`tabs` & `search-hidden-content`): single-row horizontal scroll, `focusgroup="tablist nomemory"` + `focusgroupstart`, `[aria-selected="true"]::after` forced-colors indicator, `hidden="until-found"` panels with inner `.ec-panel-inner` wrappers and `[hidden]{pointer-events:none;z-index:0}` click-interception guard, and `beforematch` Ctrl+F auto-tab activation.
+- **Native EvolutionTranslate Multilingual Synergy (`Dropin.php` + `feathercache.php` + `Opt\Js.php`)**:
+  - Updated `Dropin::detectLangPrefixes()` to natively read `evolution_translate_settings['target_langs']` (excluding `source_lang`, respecting `enabled`, filtering slugs via `/^[a-z0-9_-]{2,12}$/`, and keeping TranslatePress / WPML / Polylang fallbacks) so `/fr/`, `/es/`, `/ru/`, `/ar/`, `/pt/` caches isolate cleanly with zero TranslatePress dependency.
+  - Hooked `add_option_evolution_translate_settings` and `update_option_evolution_translate_settings` in `Plugin::boot()` to recompile `config.json` automatically across admin, REST, and WP-CLI updates, and added `< 2.3.0` upgrade drop-in/config refresh.
+  - Added `.evot-switcher` / `.evot-lang-hint` live-click bypass to `Opt\Js` `ec-delay-rt` for 0ms Click-1 language switcher response, plus a live "EvolutionTranslate 已握手" status chip and active language prefix readout in the Admin Cockpit.
+
+### Changed / 优化
+- **Frontend Admin Toast & Toolbar Polish (`Admin.php`)**:
+  - Updated `renderFrontendToast()` to Obsidian `#09090B` + `#0284C7` micro-accent bar (removing legacy green borders) and refined `adminBarStyle()` Safe Mode amber contrast.
+- **Expanded Regression Suite & Static Invariants (`tests/run-tests.php`, `tests/lint-invariants.php`)**:
+  - Added unit tests for native EvolutionTranslate prefix detection, config serialization, switcher bypass, and VI 2.0 CSS/HTML/JS compliance, and sanitized legacy test fixture strings.
+
 ## [2.2.1] - 2026-12-05
 
 ### Fixed / 修复

@@ -350,6 +350,16 @@ if ( preg_match_all( '/\bon(?:click|change|submit|input|load|error|keydown|keyup
 $adminCssSrc = (string) file_get_contents( $root . '/includes/Assets/admin.css' );
 $assertRule( 'security: Admin.php has zero inline JS event handlers (CSP-safe)', empty( $adminInlineJs ), implode( ', ', $adminInlineJs ) );
 $assertRule( 'ui: admin.css scopes CSS custom properties to .ec-wrap (zero :root leaks)', false === strpos( $adminCssSrc, ':root' ) );
+$assertRule(
+	'ui: VI 2.0 anti-slop & MWG tabs invariants (zero green flood/purple gradient, focusgroup + hidden=until-found)',
+	false === stripos( $adminCssSrc, '#00a32a' )
+	&& false === stripos( $adminCssSrc, '#eaf7ef' )
+	&& false === stripos( $adminCssSrc, '#6366f1' )
+	&& false === stripos( $adminCssSrc, '#a855f7' )
+	&& false !== strpos( $adminSrc, 'focusgroup="tablist nomemory"' )
+	&& false !== strpos( $adminSrc, 'hidden="until-found"' )
+	&& 0 === preg_match( '/[\x{1F300}-\x{1FAFF}\x{2600}-\x{27BF}]/u', $adminSrc )
+);
 
 /* ------------------------------------------------------------------ */
 /* 10. Version parity across feathercache.php, readme.txt, CHANGELOG  */

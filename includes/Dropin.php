@@ -273,15 +273,33 @@ final class Dropin {
 	}
 
 	/**
-	 * Auto-discover TranslatePress / WPML / Polylang directory URL slug prefixes
-	 * (e.g. es, fr, de, ru, ar). Zero hard dependency — reads WP options if present.
+	 * Auto-discover EvolutionTranslate / TranslatePress / WPML / Polylang directory URL slug prefixes
+	 * (e.g. es, fr, de, ru, ar, pt). Zero hard dependency — reads WP options if present.
 	 *
 	 * @return string[]
 	 */
 	public static function detectLangPrefixes(): array {
 		$prefixes = array();
 
-		// 1. TranslatePress (directory slugs).
+		// 1. EvolutionTranslate (native sibling plugin — zero TranslatePress dependency).
+		$evot = get_option( 'evolution_translate_settings', array() );
+		if ( is_array( $evot ) && ( ! array_key_exists( 'enabled', $evot ) || ! empty( $evot['enabled'] ) ) && ! empty( $evot['target_langs'] ) && is_array( $evot['target_langs'] ) ) {
+			$srcLang = isset( $evot['source_lang'] ) ? trim( strtolower( (string) $evot['source_lang'] ), '/' ) : '';
+			foreach ( $evot['target_langs'] as $langCode ) {
+				if ( ! is_string( $langCode ) ) {
+					continue;
+				}
+				$slug = trim( strtolower( $langCode ), '/' );
+				if ( '' !== $srcLang && $slug === $srcLang ) {
+					continue;
+				}
+				if ( '' !== $slug && 1 === preg_match( '/^[a-z0-9_-]{2,12}$/', $slug ) ) {
+					$prefixes[] = $slug;
+				}
+			}
+		}
+
+		// 2. TranslatePress (directory slugs fallback).
 		$trp = get_option( 'trp_settings', array() );
 		if ( is_array( $trp ) && ! empty( $trp['url-slugs'] ) && is_array( $trp['url-slugs'] ) ) {
 			$defaultLang = isset( $trp['default-language'] ) ? (string) $trp['default-language'] : '';
@@ -297,7 +315,7 @@ final class Dropin {
 			}
 		}
 
-		// 2. WPML (only when URL format is directory: language_negotiation_type === 1).
+		// 3. WPML (only when URL format is directory: language_negotiation_type === 1).
 		$wpml = get_option( 'icl_sitepress_settings', array() );
 		if ( is_array( $wpml ) && 1 === (int) ( $wpml['language_negotiation_type'] ?? 0 ) ) {
 			$defaultLang = isset( $wpml['default_language'] ) ? trim( strtolower( (string) $wpml['default_language'] ), '/' ) : '';
@@ -341,7 +359,7 @@ final class Dropin {
 			}
 		}
 
-		// 3. Polylang (only when URL mode is directory: force_lang === 1).
+		// 4. Polylang (only when URL mode is directory: force_lang === 1).
 		$pll = get_option( 'polylang', array() );
 		if ( ( is_array( $pll ) || $pll instanceof \ArrayAccess ) && 1 === (int) ( $pll['force_lang'] ?? 0 ) ) {
 			$defaultLang = isset( $pll['default_lang'] ) ? trim( strtolower( (string) $pll['default_lang'] ), '/' ) : '';

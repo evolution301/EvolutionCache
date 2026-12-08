@@ -164,7 +164,7 @@ file_put_contents(
 /* ================================================================== */
 
 $defs = \FeatherCache\Options::defaults();
-check( 'options: version is 2.2.1', '2.2.1' === FEATHERCACHE_VERSION );
+check( 'options: version is 2.3.0', '2.3.0' === FEATHERCACHE_VERSION );
 check( 'options: default cache_ttl is 86400 (24h)', 86400 === (int) $defs['cache_ttl'] );
 check( 'options: default js_delay_timeout is 12000', 12000 === (int) $defs['js_delay_timeout'] );
 check( 'options: default cache_swr is 86400', 86400 === (int) $defs['cache_swr'] );
@@ -452,14 +452,14 @@ $enHtml = '<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EvergoCasa Test Page</title>
+<title>ExampleBrand Test Page</title>
 <link rel="stylesheet" id="theme-css" href="' . $home . '/wp-content/themes/xstore/style.css?ver=1.2" media="all">
 <link rel="stylesheet" id="desktop-css" href="' . $home . '/wp-content/themes/xstore/desktop.css?ver=1" media="(min-width:901px)">
 <link rel="stylesheet" id="wp-block-library-css" href="' . $home . '/wp-content/plugins/jet/wp-block-library.css?ver=6" media="all">
 <link rel="stylesheet" id="gfonts-css" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700" media="all">
 <style>@font-face{font-family:"Inter";src:url("' . $home . '/wp-content/fonts/inter-latin.woff2") format("woff2");} body{background:#fff} .p5-hero-title{color:red}</style>
 <style>@font-face{font-family:"Inter";src:url("' . $home . '/wp-content/fonts/inter-latin.woff2") format("woff2");}</style>
-<script type="application/ld+json">{"@type":"WebSite","name":"EvergoCasa"}</script>
+<script type="application/ld+json">{"@type":"WebSite","name":"ExampleBrand"}</script>
 </head>
 <body class="home">
 <!-- build comment should disappear -->
@@ -545,7 +545,7 @@ check( 'css: duplicate inline @font-face deduplicated', 1 === substr_count( $out
 check( 'css: Google Fonts URL receives display=swap', false !== strpos( $out, 'fonts.googleapis.com' ) && false !== strpos( $out, 'display=swap' ) );
 
 // JS engine checks (delay mode).
-check( 'js: JSON-LD untouched', false !== strpos( $out, '<script type="application/ld+json">{"@type":"WebSite","name":"EvergoCasa"}</script>' ) );
+check( 'js: JSON-LD untouched', false !== strpos( $out, '<script type="application/ld+json">{"@type":"WebSite","name":"ExampleBrand"}</script>' ) );
 check( 'js: noscript img untouched', false !== strpos( $out, '<noscript><img src="https://www.facebook.com/tr' ) );
 check( 'js: uses in-place type="text/ec-delay" (NO <template> or <div> wrapper)', false !== strpos( $out, 'type="text/ec-delay"' ) && false === strpos( $out, 'data-fc-delay' ) );
 check( 'js: excluded external app.js downgraded to defer', 1 === preg_match( '#<script\b[^>]*id="app-js"[^>]*\bdefer\b#i', $out ) );
@@ -4939,6 +4939,124 @@ check(
 	&& 'no-store' === ( $noecAllOffHdrs['CDN-Cache-Control'] ?? '' )
 	&& ! array_key_exists( 'X-FeatherCache', $noecAllOffHdrs )
 );
+
+/* ================================================================== */
+/* 23. v2.3.0 VI 2.0 Control Surface & EvolutionTranslate Synergy     */
+/* ================================================================== */
+
+// 23.1 Dropin::detectLangPrefixes() natively reads evolution_translate_settings['target_langs'] with ZERO trp_settings.
+$v230SavedTrp  = $GLOBALS['__options']['trp_settings'] ?? null;
+$v230SavedWpml = $GLOBALS['__options']['icl_sitepress_settings'] ?? null;
+$v230SavedPll  = $GLOBALS['__options']['polylang'] ?? null;
+unset(
+	$GLOBALS['__options']['trp_settings'],
+	$GLOBALS['__options']['icl_sitepress_settings'],
+	$GLOBALS['__options']['polylang']
+);
+$GLOBALS['__options']['evolution_translate_settings'] = array(
+	'enabled'      => 1,
+	'source_lang'  => 'en',
+	'target_langs' => array( 'fr', 'es', 'ru', 'ar', 'pt', 'en', '../bad', 'x', 'FR' ),
+);
+$v230EvotOnly = \FeatherCache\Dropin::detectLangPrefixes();
+\FeatherCache\Dropin::writeConfig();
+$v230Cfg = json_decode( (string) @file_get_contents( \FeatherCache\Dropin::configPath() ), true );
+check(
+	'v2.3.0/dropin: detects evolution_translate_settings target_langs natively without trp_settings (excludes source_lang & malformed slugs)',
+	array( 'fr', 'es', 'ru', 'ar', 'pt' ) === $v230EvotOnly
+	&& is_array( $v230Cfg )
+	&& array( 'fr', 'es', 'ru', 'ar', 'pt' ) === ( $v230Cfg['lang_prefixes'] ?? null )
+);
+
+// 23.2 Disabled evolution_translate_settings (enabled=0) is skipped cleanly; coexistence with trp_settings deduplicates.
+$GLOBALS['__options']['evolution_translate_settings']['enabled'] = 0;
+$v230EvotOff = \FeatherCache\Dropin::detectLangPrefixes();
+$GLOBALS['__options']['evolution_translate_settings']['enabled'] = 1;
+$GLOBALS['__options']['trp_settings'] = array(
+	'default-language'                     => 'en_US',
+	'add-subdirectory-to-default-language' => 'no',
+	'url-slugs'                            => array(
+		'en_US' => 'en',
+		'de_DE' => 'de',
+		'fr_FR' => 'fr',
+	),
+);
+$v230Merged = \FeatherCache\Dropin::detectLangPrefixes();
+check(
+	'v2.3.0/dropin: respects enabled=0 on evolution_translate_settings and merges/deduplicates cleanly with trp_settings fallback',
+	array() === $v230EvotOff
+	&& array( 'fr', 'es', 'ru', 'ar', 'pt', 'de' ) === $v230Merged
+);
+
+// 23.3 feathercache.php hooks evolution_translate_settings updates & Opt\Js bypasses .evot-switcher click capture.
+$v230MainPhp = (string) file_get_contents( FEATHERCACHE_DIR . 'feathercache.php' );
+$v230JsOut   = \FeatherCache\Opt\Js::process(
+	'<html><body><div class="evot-switcher"><button class="evot-sw__btn" aria-expanded="false">EN</button></div><script src="https://www.googletagmanager.com/gtag/js?id=G-1"></script></body></html>',
+	array_merge( \FeatherCache\Options::defaults(), array( 'js_mode' => 'delay' ) )
+);
+check(
+	'v2.3.0/synergy: feathercache.php hooks evolution_translate_settings option updates & Opt\Js skips .evot-switcher capture blocking',
+	false !== strpos( $v230MainPhp, "add_action( 'update_option_evolution_translate_settings'" )
+	&& false !== strpos( $v230MainPhp, "add_action( 'add_option_evolution_translate_settings'" )
+	&& false !== strpos( $v230MainPhp, "version_compare( \$stored, '2.3.0', '<' )" )
+	&& false !== strpos( $v230JsOut, '.evot-switcher' )
+);
+
+// 23.4 VI 2.0 Control Surface (V5 Leica Silver & Obsidian, V5 Seal #52525B, V2 Apple Pill Track, V1 Asymmetric Bento, MWG hidden=until-found).
+$GLOBALS['__options']['feathercache_settings'] = \FeatherCache\Options::defaults();
+$_GET['tab'] = 'overview';
+ob_start();
+\FeatherCache\Admin::render();
+$v230AdminHtml = (string) ob_get_clean();
+unset( $_GET['tab'] );
+$v230Css = (string) file_get_contents( FEATHERCACHE_DIR . 'includes/Assets/admin.css' );
+$v230Js  = (string) file_get_contents( FEATHERCACHE_DIR . 'includes/Assets/admin.js' );
+$v230AdminSrc = (string) file_get_contents( FEATHERCACHE_DIR . 'includes/Admin.php' );
+$v230HasEmoji = 1 === preg_match( '/[\x{1F300}-\x{1FAFF}\x{2600}-\x{27BF}]/u', $v230AdminHtml );
+check(
+	'v2.3.0/vi2-html: renders V5 seal (#52525B), EvolutionTranslate handshake pill, focusgroup="tablist nomemory", hidden="until-found", .ec-panel-inner & zero emojis',
+	false !== strpos( $v230AdminHtml, 'fill="#52525B"' )
+	&& false !== strpos( $v230AdminHtml, 'EvolutionTranslate 已握手' )
+	&& false !== strpos( $v230AdminHtml, 'focusgroup="tablist nomemory"' )
+	&& false !== strpos( $v230AdminHtml, 'focusgroupstart' )
+	&& false !== strpos( $v230AdminHtml, 'hidden="until-found"' )
+	&& false !== strpos( $v230AdminHtml, 'class="ec-panel-inner ec-stack"' )
+	&& false !== strpos( $v230AdminSrc, 'stroke="#a7aaad"' )
+	&& false === strpos( $v230AdminSrc, '#00a32a' )
+	&& ! $v230HasEmoji
+);
+check(
+	'v2.3.0/vi2-css-js: locks V5 Leica Silver (#F4F4F5/#FFFFFF/#09090B/#18181B), 1.55fr Bento, [hidden] click guard, forced-colors ::after, beforematch, zero green flood & zero purple gradient',
+	false !== strpos( $v230Css, '--ec-page: #F4F4F5;' )
+	&& false !== strpos( $v230Css, '--ec-ink: #09090B;' )
+	&& false !== strpos( $v230Css, '--ec-primary: #18181B;' )
+	&& false !== strpos( $v230Css, '--ec-dot-ok: #0284C7;' )
+	&& false !== strpos( $v230Css, 'grid-template-columns: 1.55fr 1fr 1fr 1fr;' )
+	&& 1 === preg_match( '/\.ec-tabpanel\[hidden\]\s*\{[^}]*pointer-events:\s*none;[^}]*z-index:\s*0;/s', $v230Css )
+	&& false !== strpos( $v230Css, '.ec-tab[aria-selected="true"]::after' )
+	&& false !== strpos( $v230Css, '@media (forced-colors: active)' )
+	&& false === stripos( $v230Css, '#00a32a' )
+	&& false === stripos( $v230Css, '#eaf7ef' )
+	&& false === stripos( $v230Css, '#6366f1' )
+	&& false === stripos( $v230Css, '#a855f7' )
+	&& false !== strpos( $v230Js, "'beforematch'" )
+	&& false !== strpos( $v230Js, "'until-found'" )
+	&& false !== strpos( $v230Js, "'focusgroupstart'" )
+);
+
+// Restore prior multilingual test options before serve-test.php seed.
+unset( $GLOBALS['__options']['evolution_translate_settings'] );
+if ( null !== $v230SavedTrp ) {
+	$GLOBALS['__options']['trp_settings'] = $v230SavedTrp;
+} else {
+	unset( $GLOBALS['__options']['trp_settings'] );
+}
+if ( null !== $v230SavedWpml ) {
+	$GLOBALS['__options']['icl_sitepress_settings'] = $v230SavedWpml;
+}
+if ( null !== $v230SavedPll ) {
+	$GLOBALS['__options']['polylang'] = $v230SavedPll;
+}
 
 // Clean up all M1 test globals before end-of-suite serve-test.php seed.
 $GLOBALS['__home_base']  = 'https://example.test';

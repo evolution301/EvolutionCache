@@ -1977,7 +1977,7 @@ final class Js {
 			// Real-interaction capture & replay (never blocks native <details>/<summary>, already-defined [onclick], normal <a href="/page">, <button type="submit">, or .ec-facade).
 			. 'function ndOc(el){var c=(el.getAttribute("onclick")||"").trim(),m=c.match(/^(?:return\s+)?(?:window\.)?([A-Za-z_$][\w$]*)\s*\(/);return!!(m&&typeof w[m[1]]!=="function")}'
 			. 'function ic(t){if(t&&t.nodeType===3)t=t.parentElement;if(!t||!t.closest)return null;'
-			. 'if(t.closest(".ec-facade,summary")||t.closest("[data-ec-live]"))return null;'
+			. 'if(t.closest(".ec-facade,summary")||t.closest("[data-ec-live],.evot-switcher,.evot-lang-hint"))return null;'
 			. $skipLiveMenu
 			. $skipLiveTrp
 			. $skipLiveModal

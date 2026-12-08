@@ -4,7 +4,7 @@ Tags: performance, cache, pagespeed, brotli, lcp, core-web-vitals
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.2.1
+Stable tag: 2.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -12,7 +12,7 @@ License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
 == Description ==
 
-EvolutionCache v2.1 面向全生态 WordPress 网站（Elementor / Hello Elementor、Gutenberg / FSE、GeneratePress、Astra、Kadence、WooCommerce、TranslatePress / WPML / Polylang 多语种含 RTL 与子目录安装，以及现代 AI 建站落地页）。只在缓存未命中时做一次 HTML5 安全优化，命中时通过单文件自包含 `advanced-cache.php` 在 WordPress 启动前零双倍 IO 直出 Brotli/Gzip 静态页。
+EvolutionCache v2.3 面向全生态 WordPress 网站（Elementor / Hello Elementor、Gutenberg / FSE、GeneratePress、Astra、Kadence、WooCommerce、EvolutionTranslate / TranslatePress / WPML / Polylang 多语种含 RTL 与子目录安装，以及现代 AI 建站落地页）。只在缓存未命中时做一次 HTML5 安全优化，命中时通过单文件自包含 `advanced-cache.php` 在 WordPress 启动前零双倍 IO 直出 Brotli/Gzip 静态页。
 
 核心特性（46 项精细配置与独立开关，共 48 键 Schema，默认开箱即双 100 最优）：
 
@@ -32,6 +32,12 @@ EvolutionCache v2.1 面向全生态 WordPress 网站（Elementor / Hello Element
 2. 无需额外配置即可生效；后台左侧菜单 "EvolutionCache" 可查看状态、获取 AI 接管密钥或展开高级设置。
 
 == Changelog ==
+
+= 2.3.0 =
+* 全新 Evolution Suite VI 2.0 后台控制台视觉升级（与姐妹插件 EvolutionTranslate 100% 同源）：全面切换为 V5 徕卡银盐 × 纯曜石无色系画幅（`#F4F4F5` 银灰底板 / `#FFFFFF` 12px 悬浮卡 / `#09090B` 曜石主墨与主按钮 / `6px` 冰青・琥珀・绯红微信号圆点，零绿屏泛滥、零蓝紫渐变、零彩色 Emoji），并换装 V5 建筑细框印章标（钛灰 `#52525B` 识别印）与 `20×20` 单色 WP 左侧菜单 SVG
+* 导航与驾驶舱架构升级：顶栏集成晨雾微点阵与 Apple 分段胶囊滑槽 Tab（遵守 `modern-web-guidance` `tabs` 规范：`focusgroup="tablist nomemory"`、高对比度模式 `::after` 底线指示、`hidden="until-found"` + `beforematch` 页内搜索自动切 Tab 与零点击拦截护栏）；顶部遥测区升级为 `1.55fr 1fr 1fr 1fr` 非对称 Bento 驾驶舱与 `1.65px` 单色几何矢量图标，同步升级前台管理员提示条为曜石微点风格
+* 原生深度兼容姐妹插件 EvolutionTranslate（零 TranslatePress 依赖）：`Dropin::detectLangPrefixes()` 优先原生读取 `evolution_translate_settings['target_langs']` 并自动排除源语种、校验合法目录前缀与监听 `add_option`/`update_option_evolution_translate_settings` 实时重建 `config.json`；`Opt\Js` 延迟运行时对 `.evot-switcher`/`.evot-lang-hint` 放行首点 0ms 即时响应；后台顶栏与 Bento 首卡自动显示「EvolutionTranslate 已握手」与多语种目录隔离状态
+* 扩充自动化测试与静态门禁：新增 EvolutionTranslate 原生多语种隔离单元测试、`Opt\Js` 切换器直通验证与 VI 2.0 视觉/无障碍/防泄露静态不变式校验，全量兼容 PHP 7.4 / 8.2 / 8.4 与桌面/移动端零横向溢出
 
 = 2.2.1 =
 * 强化紧急安全模式零改写与快照隔离：`HtmlPipeline` 在安全模式下彻底跳过全部前端优化（含手工 `critical_css` 与 WordPress 6.8+ 默认 `speculationrules` 改写）；急救快照独立存入 `feathercache_safe_mode_snapshot`（不被 REST 调优/切档/无变更请求覆写）；进入安全模式保持原 `page_cache` 开关状态不强开缓存；退出安全模式幂等防误覆盖，并自动保留排障期间新增的排除白名单规则；`restoreSnapshot()` 恢复任意快照后正确退出安全模式
