@@ -44,6 +44,7 @@ jobs:
       - name: Run full syntax, static security & Phase A/B tests
         run: |
           find . -name '*.php' -not -path './tests/tmp/*' -print0 | xargs -0 -n1 php -l
+          php tests/lint-invariants.php
           php tests/run-tests.php
           php tests/serve-test.php
 

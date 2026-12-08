@@ -23,36 +23,8 @@ jobs:
       - name: Syntax check (php -l)
         run: find . -name '*.php' -not -path './tests/tmp/*' -print0 | xargs -0 -n1 php -l
 
-      - name: Static security & hygiene gates (0 BOM, pure drop-in, 0 eval)
-        run: |
-          python3 - <<'PY'
-          import pathlib, re, sys
-
-          errors = []
-          root = pathlib.Path('.')
-          for p in sorted(root.rglob('*.php')):
-              if 'tests/tmp' in p.as_posix() or '.git' in p.parts:
-                  continue
-              raw = p.read_bytes()
-              if raw.startswith(b'\xef\xbb\xbf'):
-                  errors.append(f'UTF-8 BOM found: {p}')
-              txt = raw.decode('utf-8', errors='replace')
-              if re.search(r'(?<![a-zA-Z0-9_])eval\s*\(', txt):
-                  errors.append(f'Forbidden eval() found: {p}')
-
-          wp_re = re.compile(r'\b(wp_[a-z_]+|get_option|update_option|add_action|add_filter|home_url|content_url|is_ssl|is_admin|absint|esc_html|esc_attr)\s*\(')
-          for pure in ['advanced-cache.php', 'includes/KeyNormalizer.php']:
-              txt = pathlib.Path(pure).read_text(encoding='utf-8')
-              m = wp_re.search(txt)
-              if m:
-                  errors.append(f'Forbidden WP function "{m.group(0)}" in pure-PHP file: {pure}')
-
-          if errors:
-              for e in errors:
-                  print('FAIL:', e)
-              sys.exit(1)
-          print('Static security & hygiene gates OK')
-          PY
+      - name: Static security, architecture & release-parity invariants
+        run: php tests/lint-invariants.php
 
       - name: Run portable unit & pipeline test suite (Phase A)
         run: php tests/run-tests.php
