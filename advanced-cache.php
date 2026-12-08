@@ -1,6 +1,6 @@
 <?php
 /**
- * EvolutionCache (FeatherCache) — self-contained advanced-cache.php drop-in (v2.0).
+ * EvolutionCache — self-contained advanced-cache.php drop-in (v2.3).
  *
  * Loaded by WordPress (wp-settings.php) before plugins/themes boot whenever
  * WP_CACHE is true. Serves pure-body pre-compressed pages (.br / .gz / .html)

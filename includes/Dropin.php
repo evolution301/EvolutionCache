@@ -13,7 +13,8 @@ defined( 'ABSPATH' ) || exit;
 
 final class Dropin {
 
-	const MARKER         = 'Managed by FeatherCache';
+	const MARKER         = 'Managed by EvolutionCache';
+	const LEGACY_MARKER  = 'Managed by FeatherCache';
 	const CONFIG_VERSION = 3;
 
 	/** @var int|null Cached generation counter for current request (reset on bump/write). */
@@ -37,7 +38,7 @@ final class Dropin {
 			return false;
 		}
 		$c = (string) @file_get_contents( $path );
-		return false !== strpos( $c, self::MARKER );
+		return false !== strpos( $c, self::MARKER ) || false !== strpos( $c, self::LEGACY_MARKER );
 	}
 
 	/**
@@ -64,6 +65,7 @@ final class Dropin {
 		}
 		$c = (string) @file_get_contents( $path );
 		return false === strpos( $c, self::MARKER )
+			&& false === strpos( $c, self::LEGACY_MARKER )
 			&& false !== strpos( $c, 'Disabled by seraphinite-accelerator' );
 	}
 
@@ -546,15 +548,21 @@ final class Dropin {
 			// Flip explicit active false -> true in-place (anchored to line start, ignores comments).
 			$updated = preg_replace(
 				"/^([ \t]*)define\s*\(\s*(['\"])WP_CACHE\\2\s*,\s*false\s*\)\s*;/im",
-				"$1define( 'WP_CACHE', true ); // Enabled by FeatherCache",
+				"$1define( 'WP_CACHE', true ); // Enabled by EvolutionCache",
 				$config,
 				1
 			);
+		} elseif ( preg_match( "/^[ \t]*define\s*\(\s*(['\"])WP_CACHE\\1\s*,\s*true\s*\)\s*;/im", $config ) ) {
+			// Already actively defined true on disk (e.g. just written in this request or cached in OPcache).
+			if ( function_exists( 'opcache_invalidate' ) ) {
+				@opcache_invalidate( $path, true );
+			}
+			return true;
 		} elseif ( preg_match( "/^[ \t]*define\s*\(\s*['\"]WP_CACHE['\"]/im", $config ) ) {
 			// Already actively defined elsewhere — do not fight other tooling.
 			return defined( 'WP_CACHE' ) && constant( 'WP_CACHE' );
 		} elseif ( 0 === strpos( ltrim( $config ), '<?php' ) ) {
-			$snippet = "define( 'WP_CACHE', true ); // Added by FeatherCache\n";
+			$snippet = "define( 'WP_CACHE', true ); // Added by EvolutionCache\n";
 			$pos     = strpos( $config, '<?php' ) + 5;
 			$updated = substr( $config, 0, $pos ) . "\n" . $snippet . substr( $config, $pos );
 		}
@@ -564,7 +572,7 @@ final class Dropin {
 		}
 
 		$perms = @fileperms( $path );
-		$tmp   = $path . '.feathercache.tmp';
+		$tmp   = $path . '.evolutioncache.tmp';
 		if ( false === @file_put_contents( $tmp, $updated, LOCK_EX ) ) {
 			@unlink( $tmp );
 			return false;
@@ -575,11 +583,36 @@ final class Dropin {
 		$ok = @rename( $tmp, $path );
 		@unlink( $tmp );
 		@unlink( $path . '.feathercache-backup' );
+		if ( $ok && function_exists( 'opcache_invalidate' ) ) {
+			@opcache_invalidate( $path, true );
+		}
 		return $ok;
 	}
 
 	/**
-	 * Atomically remove or restore the WP_CACHE line added/modified by FeatherCache.
+	 * Whether WP_CACHE is effectively enabled (runtime constant OR already written
+	 * to wp-config.php on disk awaiting OPcache/next-request reload).
+	 */
+	public static function isWpCacheActive(): bool {
+		if ( defined( 'WP_CACHE' ) && true === constant( 'WP_CACHE' ) ) {
+			return true;
+		}
+		$path = self::wpConfigPath();
+		if ( null === $path || ! is_readable( $path ) ) {
+			return false;
+		}
+		$config = @file_get_contents( $path );
+		if ( is_string( $config ) && 1 === preg_match( "/^[ \t]*define\s*\(\s*(['\"])WP_CACHE\\1\s*,\s*true\s*\)\s*;/im", $config ) ) {
+			if ( function_exists( 'opcache_invalidate' ) ) {
+				@opcache_invalidate( $path, true );
+			}
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Atomically remove or restore the WP_CACHE line added/modified by EvolutionCache (and legacy FeatherCache).
 	 */
 	public static function removeWpCache(): void {
 		$path = self::wpConfigPath();
@@ -592,16 +625,16 @@ final class Dropin {
 		}
 
 		$clean = $config;
-		if ( false !== strpos( $clean, 'Added by FeatherCache' ) ) {
+		if ( false !== strpos( $clean, 'Added by EvolutionCache' ) || false !== strpos( $clean, 'Added by FeatherCache' ) ) {
 			$clean = (string) preg_replace(
-				"/^[ \t]*define\(\s*'WP_CACHE',\s*true\s*\);\s*\/\/ Added by FeatherCache\r?\n/m",
+				"/^[ \t]*define\(\s*'WP_CACHE',\s*true\s*\);\s*\/\/ Added by (?:EvolutionCache|FeatherCache)\r?\n/m",
 				'',
 				$clean
 			);
 		}
-		if ( false !== strpos( $clean, 'Enabled by FeatherCache' ) ) {
+		if ( false !== strpos( $clean, 'Enabled by EvolutionCache' ) || false !== strpos( $clean, 'Enabled by FeatherCache' ) ) {
 			$clean = (string) preg_replace(
-				"/^([ \t]*)define\(\s*'WP_CACHE',\s*true\s*\);\s*\/\/ Enabled by FeatherCache/m",
+				"/^([ \t]*)define\(\s*'WP_CACHE',\s*true\s*\);\s*\/\/ Enabled by (?:EvolutionCache|FeatherCache)/m",
 				"$1define( 'WP_CACHE', false );",
 				$clean
 			);
@@ -609,14 +642,17 @@ final class Dropin {
 
 		if ( '' !== $clean && $clean !== $config ) {
 			$perms = @fileperms( $path );
-			$tmp   = $path . '.feathercache.tmp';
+			$tmp   = $path . '.evolutioncache.tmp';
 			if ( false !== @file_put_contents( $tmp, $clean, LOCK_EX ) ) {
 				if ( false !== $perms ) {
 					@chmod( $tmp, $perms & 0777 );
 				}
-				@rename( $tmp, $path );
+				if ( @rename( $tmp, $path ) && function_exists( 'opcache_invalidate' ) ) {
+					@opcache_invalidate( $path, true );
+				}
 			}
 			@unlink( $tmp );
+			@unlink( $path . '.feathercache.tmp' );
 		}
 	}
 

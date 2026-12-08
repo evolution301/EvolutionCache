@@ -164,7 +164,7 @@ file_put_contents(
 /* ================================================================== */
 
 $defs = \FeatherCache\Options::defaults();
-check( 'options: version is 2.3.1', '2.3.1' === FEATHERCACHE_VERSION );
+check( 'options: version is 2.3.2', '2.3.2' === FEATHERCACHE_VERSION );
 check( 'options: default cache_ttl is 86400 (24h)', 86400 === (int) $defs['cache_ttl'] );
 check( 'options: default js_delay_timeout is 12000', 12000 === (int) $defs['js_delay_timeout'] );
 check( 'options: default cache_swr is 86400', 86400 === (int) $defs['cache_swr'] );
@@ -5099,6 +5099,35 @@ fc_run_subproc(
 check(
 	'v2.3.1/disable-functions: CacheStore::atomicWrite() & Dropin::writeConfig() succeed when getmypid/ignore_user_abort/ini_set/stream_socket_client are disabled',
 	0 === $dfRc && false !== strpos( implode( "\n", $dfOut ), 'DF_PASS' )
+);
+
+// 25. v2.3.2 EvolutionCache wp-config/drop-in markers, legacy FeatherCache cleanup compatibility & isWpCacheActive() disk check.
+$v232Cfg = ABSPATH . 'wp-config.php';
+file_put_contents( $v232Cfg, "<?php\n\$table_prefix = 'wp_';\n" );
+\FeatherCache\Dropin::ensureWpCache();
+$v232Added = (string) file_get_contents( $v232Cfg );
+$v232ActiveOnDisk = \FeatherCache\Dropin::isWpCacheActive();
+\FeatherCache\Dropin::removeWpCache();
+$v232Cleaned = (string) file_get_contents( $v232Cfg );
+// Legacy FeatherCache line still cleanly removed on deactivation.
+file_put_contents( $v232Cfg, "<?php\ndefine( 'WP_CACHE', true ); // Added by FeatherCache\n\$table_prefix = 'wp_';\n" );
+\FeatherCache\Dropin::removeWpCache();
+$v232LegacyCleaned = (string) file_get_contents( $v232Cfg );
+@unlink( $v232Cfg );
+// Legacy Managed by FeatherCache drop-in still recognized as ours (zero foreign conflict on upgrade).
+file_put_contents( \FeatherCache\Dropin::dropinPath(), "<?php\n// Managed by FeatherCache 2.3.1\n" );
+$v232LegacyOurs = \FeatherCache\Dropin::isOurs() && ! \FeatherCache\Dropin::foreignDropinExists();
+\FeatherCache\Dropin::install();
+$v232NewMarker = false !== strpos( (string) file_get_contents( \FeatherCache\Dropin::dropinPath() ), 'Managed by EvolutionCache ' . FEATHERCACHE_VERSION );
+check(
+	'v2.3.2/branding+opcache: writes Added by EvolutionCache & Managed by EvolutionCache, detects WP_CACHE on disk, and preserves legacy FeatherCache upgrade/cleanup compatibility',
+	false !== strpos( $v232Added, '// Added by EvolutionCache' )
+	&& false === strpos( $v232Added, 'FeatherCache' )
+	&& $v232ActiveOnDisk
+	&& false === strpos( $v232Cleaned, 'WP_CACHE' )
+	&& false === strpos( $v232LegacyCleaned, 'WP_CACHE' )
+	&& $v232LegacyOurs
+	&& $v232NewMarker
 );
 
 // Clean up all M1 test globals before end-of-suite serve-test.php seed.

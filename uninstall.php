@@ -15,7 +15,7 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 $__fc_dropin = WP_CONTENT_DIR . '/advanced-cache.php';
 if ( file_exists( $__fc_dropin ) ) {
 	$__fc_c = @file_get_contents( $__fc_dropin );
-	if ( is_string( $__fc_c ) && false !== strpos( $__fc_c, 'Managed by FeatherCache' ) ) {
+	if ( is_string( $__fc_c ) && ( false !== strpos( $__fc_c, 'Managed by EvolutionCache' ) || false !== strpos( $__fc_c, 'Managed by FeatherCache' ) ) ) {
 		@unlink( $__fc_dropin );
 	}
 	unset( $__fc_c );
@@ -28,6 +28,7 @@ foreach ( array( ABSPATH . 'wp-config.php', dirname( ABSPATH ) . '/wp-config.php
 	}
 	@unlink( $__fc_cfg . '.feathercache-backup' );
 	@unlink( $__fc_cfg . '.feathercache.tmp' );
+	@unlink( $__fc_cfg . '.evolutioncache.tmp' );
 
 	if ( ! is_writable( $__fc_cfg ) ) {
 		continue;
@@ -35,28 +36,30 @@ foreach ( array( ABSPATH . 'wp-config.php', dirname( ABSPATH ) . '/wp-config.php
 	$__fc_c = @file_get_contents( $__fc_cfg );
 	if ( is_string( $__fc_c ) ) {
 		$__fc_clean = $__fc_c;
-		if ( false !== strpos( $__fc_clean, 'Added by FeatherCache' ) ) {
+		if ( false !== strpos( $__fc_clean, 'Added by EvolutionCache' ) || false !== strpos( $__fc_clean, 'Added by FeatherCache' ) ) {
 			$__fc_clean = (string) preg_replace(
-				"/^[ \t]*define\(\s*'WP_CACHE',\s*true\s*\);\s*\/\/ Added by FeatherCache\r?\n/m",
+				"/^[ \t]*define\(\s*'WP_CACHE',\s*true\s*\);\s*\/\/ Added by (?:EvolutionCache|FeatherCache)\r?\n/m",
 				'',
 				$__fc_clean
 			);
 		}
-		if ( false !== strpos( $__fc_clean, 'Enabled by FeatherCache' ) ) {
+		if ( false !== strpos( $__fc_clean, 'Enabled by EvolutionCache' ) || false !== strpos( $__fc_clean, 'Enabled by FeatherCache' ) ) {
 			$__fc_clean = (string) preg_replace(
-				"/^([ \t]*)define\(\s*'WP_CACHE',\s*true\s*\);\s*\/\/ Enabled by FeatherCache/m",
+				"/^([ \t]*)define\(\s*'WP_CACHE',\s*true\s*\);\s*\/\/ Enabled by (?:EvolutionCache|FeatherCache)/m",
 				"$1define( 'WP_CACHE', false );",
 				$__fc_clean
 			);
 		}
 		if ( '' !== $__fc_clean && $__fc_clean !== $__fc_c ) {
 			$__fc_perms = @fileperms( $__fc_cfg );
-			$__fc_tmp   = $__fc_cfg . '.feathercache.tmp';
+			$__fc_tmp   = $__fc_cfg . '.evolutioncache.tmp';
 			if ( false !== @file_put_contents( $__fc_tmp, $__fc_clean, LOCK_EX ) ) {
 				if ( false !== $__fc_perms ) {
 					@chmod( $__fc_tmp, $__fc_perms & 0777 );
 				}
-				@rename( $__fc_tmp, $__fc_cfg );
+				if ( @rename( $__fc_tmp, $__fc_cfg ) && function_exists( 'opcache_invalidate' ) ) {
+					@opcache_invalidate( $__fc_cfg, true );
+				}
 			}
 			@unlink( $__fc_tmp );
 		}

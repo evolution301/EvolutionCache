@@ -910,7 +910,7 @@ final class Admin {
 
 		if ( ! defined( 'WP_CLI' ) ) {
 			$s       = Options::all();
-			$wpCache = defined( 'WP_CACHE' ) && true === constant( 'WP_CACHE' );
+			$wpCache = Dropin::isWpCacheActive();
 			if ( ! empty( $s['page_cache'] ) && ( ! Dropin::isOurs() || ! $wpCache ) ) {
 				$reason = ! Dropin::isOurs()
 					? 'wp-content/advanced-cache.php 未安装'
@@ -942,7 +942,7 @@ final class Admin {
 		$lastWarm  = (int) get_option( 'feathercache_last_warm' );
 		$dropinOk     = Dropin::isOurs();
 		$foreign      = Dropin::foreignDropinExists();
-		$wpCache      = defined( 'WP_CACHE' ) && true === constant( 'WP_CACHE' );
+		$wpCache      = Dropin::isWpCacheActive();
 		$brAvail      = function_exists( 'brotli_compress' );
 		$lsDetect     = ServerBridge::isLiteSpeed();
 		$activeTab    = self::currentTab();

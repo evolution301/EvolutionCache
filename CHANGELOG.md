@@ -3,6 +3,14 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.3.2] - 2026-12-08
+
+### Fixed / 修复
+- **Unified `EvolutionCache` File Markers (`Dropin.php` + `uninstall.php` + `advanced-cache.php`)**:
+  - Updated `wp-config.php` comments (`// Added by EvolutionCache`, `// Enabled by EvolutionCache`), temp filenames (`.evolutioncache.tmp`), and drop-in banner (`Managed by EvolutionCache`) while keeping 100% backward-compatible detection & clean uninstall of legacy `FeatherCache` markers.
+- **Eliminated False-Positive `WP_CACHE` Activation Notice (`Dropin.php` + `Admin.php`)**:
+  - Invalidated `wp-config.php` in OPcache immediately after atomic rename in `Dropin::ensureWpCache()` / `removeWpCache()` / `uninstall.php` and added `Dropin::isWpCacheActive()` so hosts with long OPcache revalidate intervals never flash a false "WP_CACHE 未设为 true" warning immediately after activation.
+
 ## [2.3.1] - 2026-12-08
 
 ### Fixed / 修复
