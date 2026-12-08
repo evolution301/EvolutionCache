@@ -164,7 +164,7 @@ file_put_contents(
 /* ================================================================== */
 
 $defs = \FeatherCache\Options::defaults();
-check( 'options: version is 2.3.0', '2.3.0' === FEATHERCACHE_VERSION );
+check( 'options: version is 2.3.1', '2.3.1' === FEATHERCACHE_VERSION );
 check( 'options: default cache_ttl is 86400 (24h)', 86400 === (int) $defs['cache_ttl'] );
 check( 'options: default js_delay_timeout is 12000', 12000 === (int) $defs['js_delay_timeout'] );
 check( 'options: default cache_swr is 86400', 86400 === (int) $defs['cache_swr'] );
@@ -5057,6 +5057,49 @@ if ( null !== $v230SavedWpml ) {
 if ( null !== $v230SavedPll ) {
 	$GLOBALS['__options']['polylang'] = $v230SavedPll;
 }
+
+// 24. v2.3.1 disable_functions resilience (real PHP subprocess with getmypid/ignore_user_abort/ini_set/stream_socket_client disabled).
+$dfTestDir = WP_CONTENT_DIR . '/cache/feathercache/df-test';
+@mkdir( $dfTestDir, 0755, true );
+$dfProbeFile = $dfTestDir . '/probe.php';
+file_put_contents(
+	$dfProbeFile,
+	"<?php\n"
+	. "define('ABSPATH', " . var_export( ABSPATH, true ) . ");\n"
+	. "define('WP_CONTENT_DIR', " . var_export( WP_CONTENT_DIR, true ) . ");\n"
+	. "define('FEATHERCACHE_CACHE_DIR', " . var_export( FEATHERCACHE_CACHE_DIR, true ) . ");\n"
+	. "define('FEATHERCACHE_DIR', " . var_export( FEATHERCACHE_DIR, true ) . ");\n"
+	. "define('FEATHERCACHE_VERSION', " . var_export( FEATHERCACHE_VERSION, true ) . ");\n"
+	. "require " . var_export( FEATHERCACHE_DIR . 'tests/wp-stubs.php', true ) . ";\n"
+	. "require " . var_export( FEATHERCACHE_DIR . 'includes/KeyNormalizer.php', true ) . ";\n"
+	. "require " . var_export( FEATHERCACHE_DIR . 'includes/Options.php', true ) . ";\n"
+	. "require " . var_export( FEATHERCACHE_DIR . 'includes/ServerBridge.php', true ) . ";\n"
+	. "require " . var_export( FEATHERCACHE_DIR . 'includes/PurgeIndex.php', true ) . ";\n"
+	. "require " . var_export( FEATHERCACHE_DIR . 'includes/CacheStore.php', true ) . ";\n"
+	. "require " . var_export( FEATHERCACHE_DIR . 'includes/Dropin.php', true ) . ";\n"
+	. "\\FeatherCache\\CacheStore::initDirs();\n"
+	. "\$out = " . var_export( $dfTestDir . '/atomic.txt', true ) . ";\n"
+	. "\$ok1 = \\FeatherCache\\CacheStore::atomicWrite(\$out, 'DF_OK');\n"
+	. "\\FeatherCache\\Dropin::writeConfig();\n"
+	. "\$ok2 = is_file(FEATHERCACHE_CACHE_DIR . 'config.json');\n"
+	. "echo (\$ok1 && \$ok2 && 'DF_OK' === file_get_contents(\$out) && !function_exists('getmypid')) ? 'DF_PASS' : 'DF_FAIL';\n"
+);
+$dfOut = array();
+$dfRc  = 0;
+fc_run_subproc(
+	escapeshellarg( PHP_BINARY )
+	. ' -d disable_functions=getmypid,ignore_user_abort,ini_set,stream_socket_client '
+	. escapeshellarg( $dfProbeFile ) . ' 2>&1',
+	$dfOut,
+	$dfRc
+);
+@unlink( $dfProbeFile );
+@unlink( $dfTestDir . '/atomic.txt' );
+@rmdir( $dfTestDir );
+check(
+	'v2.3.1/disable-functions: CacheStore::atomicWrite() & Dropin::writeConfig() succeed when getmypid/ignore_user_abort/ini_set/stream_socket_client are disabled',
+	0 === $dfRc && false !== strpos( implode( "\n", $dfOut ), 'DF_PASS' )
+);
 
 // Clean up all M1 test globals before end-of-suite serve-test.php seed.
 $GLOBALS['__home_base']  = 'https://example.test';

@@ -53,7 +53,9 @@ final class HtmlPipeline {
 
 		// SWR background revalidator detaches after 50ms handoff; keep rendering to disk.
 		if ( defined( 'FEATHERCACHE_REVALIDATE_BYPASS' ) && FEATHERCACHE_REVALIDATE_BYPASS ) {
-			@ignore_user_abort( true );
+			if ( function_exists( 'ignore_user_abort' ) ) {
+				@ignore_user_abort( true );
+			}
 		}
 
 		$sett     = Options::all();

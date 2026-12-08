@@ -443,5 +443,52 @@ $assertRule(
 	&& false !== strpos( $pipeSrc, "unset( \$headers['X-FeatherCache'] )" )
 );
 
+/* ------------------------------------------------------------------ */
+/* 15. disable_functions safety: sensitive calls must guard with      */
+/*     function_exists() (PHP 8+ '@' does not silence undefined Error)*/
+/* ------------------------------------------------------------------ */
+$dfSensitive = array_flip(
+	array(
+		'getmypid',
+		'getmyuid',
+		'getmygid',
+		'ignore_user_abort',
+		'ini_set',
+		'set_time_limit',
+		'stream_socket_client',
+		'fsockopen',
+		'opcache_invalidate',
+		'fastcgi_finish_request',
+		'litespeed_finish_request',
+		'disk_free_space',
+		'disk_total_space',
+		'php_uname',
+	)
+);
+$dfUnguarded = array();
+foreach ( $prodPhpFiles as $rel ) {
+	$src   = (string) file_get_contents( $root . '/' . $rel );
+	$lines = preg_split( '/\r?\n/', $src );
+	$scan  = $scanTokens( $src );
+	foreach ( $scan['calls'] as $c ) {
+		if ( ! isset( $dfSensitive[ $c['name'] ] ) ) {
+			continue;
+		}
+		$ln    = max( 1, (int) $c['line'] );
+		$start = max( 0, $ln - 40 );
+		for ( $k = $ln - 2; $k >= $start; $k-- ) {
+			if ( 1 === preg_match( '/^\s*(?:public|private|protected)?\s*(?:static\s+)?function\s+/', $lines[ $k ] ) ) {
+				$start = $k;
+				break;
+			}
+		}
+		$win = implode( "\n", array_slice( $lines, $start, $ln - $start ) );
+		if ( 1 !== preg_match( "/function_exists\s*\(\s*['\"]" . preg_quote( $c['name'], '/' ) . "['\"]\s*\)/", $win ) ) {
+			$dfUnguarded[] = "{$rel}:{$ln} {$c['name']}()";
+		}
+	}
+}
+$assertRule( 'compat: all disable_functions-sensitive calls guarded by function_exists()', empty( $dfUnguarded ), implode( ', ', $dfUnguarded ) );
+
 echo "\nLINT SUMMARY: {$pass} passed, {$fail} failed.\n";
 exit( $fail ? 1 : 0 );

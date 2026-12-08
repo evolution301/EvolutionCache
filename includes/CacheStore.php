@@ -379,7 +379,8 @@ final class CacheStore {
 	 * Atomic write (unique tmp file + rename). Always cleans up temp file on failure.
 	 */
 	public static function atomicWrite( string $path, string $data ): bool {
-		$tmp = $path . '.' . getmypid() . '.' . str_replace( '.', '', uniqid( '', true ) ) . '.tmp';
+		$pid = function_exists( 'getmypid' ) ? (string) getmypid() : '0';
+		$tmp = $path . '.' . $pid . '.' . str_replace( '.', '', uniqid( '', true ) ) . '.tmp';
 		if ( false === @file_put_contents( $tmp, $data, LOCK_EX ) ) {
 			@unlink( $tmp );
 			return false;

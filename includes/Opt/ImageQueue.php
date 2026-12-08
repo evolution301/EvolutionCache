@@ -1248,7 +1248,8 @@ final class ImageQueue {
 				CacheStore::ensureAssetDirGuard( $targetDir );
 			}
 		}
-		$tmp = $target . '.tmp.' . getmypid();
+		$pid = function_exists( 'getmypid' ) ? (string) getmypid() : '0';
+		$tmp = $target . '.tmp.' . $pid . '.' . str_replace( '.', '', uniqid( '', true ) );
 
 		$ok = false;
 		if ( 'webp' === $fmt && function_exists( 'imagewebp' ) ) {
@@ -1602,7 +1603,8 @@ final class ImageQueue {
 		if ( ! is_string( $json ) ) {
 			return;
 		}
-		$tmp = $path . '.tmp.' . getmypid();
+		$pid = function_exists( 'getmypid' ) ? (string) getmypid() : '0';
+		$tmp = $path . '.tmp.' . $pid . '.' . str_replace( '.', '', uniqid( '', true ) );
 		if ( false !== @file_put_contents( $tmp, $json, LOCK_EX ) ) {
 			if ( ! @rename( $tmp, $path ) ) {
 				@unlink( $tmp );

@@ -3,6 +3,14 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.3.1] - 2026-12-08
+
+### Fixed / 修复
+- **Hardened Hosting (`disable_functions`) Compatibility (`CacheStore` + `Opt\ImageQueue` + `HtmlPipeline` + `advanced-cache.php`)**:
+  - Guarded all `getmypid()` calls (`CacheStore::atomicWrite()`, `Opt\ImageQueue` temp files) with `function_exists('getmypid')` + `uniqid('', true)` collision-free suffixes so hosts disabling `getmypid` in `php.ini` never hit a fatal error on plugin activation or cache writes.
+  - Guarded `ignore_user_abort()`, `ini_set()`, and `stream_socket_client()` calls in `HtmlPipeline.php` and `advanced-cache.php` with `function_exists()` (since PHP 8+ `@` does not silence `Error: Call to undefined function`).
+  - Added static invariant #15 in `tests/lint-invariants.php` enforcing `function_exists()` guards around all `disable_functions`-sensitive calls across production PHP, plus a real PHP `-d disable_functions=...` subprocess regression test in `tests/run-tests.php`.
+
 ## [2.3.0] - 2026-12-08
 
 ### Added / 新增

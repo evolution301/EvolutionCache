@@ -4,7 +4,7 @@ Tags: performance, cache, pagespeed, brotli, lcp, core-web-vitals
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.3.0
+Stable tag: 2.3.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -32,6 +32,9 @@ EvolutionCache v2.3 面向全生态 WordPress 网站（Elementor / Hello Element
 2. 无需额外配置即可生效；后台左侧菜单 "EvolutionCache" 可查看状态、获取 AI 接管密钥或展开高级设置。
 
 == Changelog ==
+
+= 2.3.1 =
+* 修复加固主机（如宝塔 / 1Panel / 共享主机 `php.ini` 禁用 `getmypid`、`ignore_user_abort`、`ini_set` 或 `stream_socket_client`）激活或写入缓存时抛出 `Call to undefined function getmypid()` 致命错误的问题：全仓为 `CacheStore::atomicWrite()`、`Opt\ImageQueue`、`HtmlPipeline` 及 `advanced-cache.php` 全部敏感函数补齐 `function_exists()` 防护与 `uniqid` 并发防撞后缀，并将 `disable_functions` 防护检查固化进静态不变量门禁 `tests/lint-invariants.php` 与真实 `-d disable_functions=...` 回归测试
 
 = 2.3.0 =
 * 全新 Evolution Suite VI 2.0 后台控制台视觉升级（与姐妹插件 EvolutionTranslate 100% 同源）：全面切换为 V5 徕卡银盐 × 纯曜石无色系画幅（`#F4F4F5` 银灰底板 / `#FFFFFF` 12px 悬浮卡 / `#09090B` 曜石主墨与主按钮 / `6px` 冰青・琥珀・绯红微信号圆点，零绿屏泛滥、零蓝紫渐变、零彩色 Emoji），并换装 V5 建筑细框印章标（钛灰 `#52525B` 识别印）与 `20×20` 单色 WP 左侧菜单 SVG

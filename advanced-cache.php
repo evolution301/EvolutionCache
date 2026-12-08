@@ -456,7 +456,9 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 			if ( ctype_digit( $ts ) && abs( time() - (int) $ts ) <= 30 ) {
 				$expected = hash_hmac( 'sha256', $ts . '|' . $key . '|' . $view, (string) $cfg['rv_secret'] );
 				if ( hash_equals( $expected, $sig ) ) {
-					@ignore_user_abort( true );
+					if ( function_exists( 'ignore_user_abort' ) ) {
+						@ignore_user_abort( true );
+					}
 					if ( ! defined( 'FEATHERCACHE_REVALIDATE_BYPASS' ) ) {
 						define( 'FEATHERCACHE_REVALIDATE_BYPASS', true );
 					}
@@ -535,7 +537,9 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 	}
 
 	// Prevent double-gzip/corrupt streams when PHP zlib.output_compression is on.
-	@ini_set( 'zlib.output_compression', '0' );
+	if ( function_exists( 'ini_set' ) ) {
+		@ini_set( 'zlib.output_compression', '0' );
+	}
 
 	$contentType = ( isset( $meta['ct'] ) && is_string( $meta['ct'] ) && '' !== $meta['ct'] )
 		? $meta['ct']
@@ -719,7 +723,9 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 	readfile( $targetFile );
 
 	if ( $doLoopback ) {
-		@ignore_user_abort( true );
+		if ( function_exists( 'ignore_user_abort' ) ) {
+			@ignore_user_abort( true );
+		}
 		if ( function_exists( 'litespeed_finish_request' ) ) {
 			@litespeed_finish_request();
 		} elseif ( function_exists( 'fastcgi_finish_request' ) ) {
@@ -742,7 +748,9 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 		);
 		$errno  = 0;
 		$errstr = '';
-		$sock   = @stream_socket_client( $remote, $errno, $errstr, 1.0, STREAM_CLIENT_CONNECT, $ctx );
+		$sock   = function_exists( 'stream_socket_client' )
+			? @stream_socket_client( $remote, $errno, $errstr, 1.0, STREAM_CLIENT_CONNECT, $ctx )
+			: false;
 		if ( is_resource( $sock ) ) {
 			@stream_set_timeout( $sock, 1 );
 			$ts  = (string) time();
