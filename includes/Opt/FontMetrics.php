@@ -2,7 +2,7 @@
 /**
  * Static font metric override library for CLS=0 webfont fallbacks.
  *
- * Strictly zero external requests (AGENTS.md invariant #5): uses a curated
+ * Strictly zero external requests (enforced by tests/lint-invariants.php): uses a curated
  * pure-PHP metric table for the top 50 web fonts commonly used on modern AI
  * WordPress sites to emit metric-matched @font-face fallbacks using
  * size-adjust, ascent-override, descent-override, and line-gap-override.

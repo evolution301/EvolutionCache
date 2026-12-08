@@ -59,13 +59,9 @@ final class HtmlPipeline {
 		$sett     = Options::all();
 		$safeMode = Options::isSafeMode();
 
-		if ( ! self::anyModuleActive( $sett, $safeMode ) ) {
-			return; // Every module disabled — do not buffer at all.
-		}
-
 		// Emit explicit diagnostic bypass headers for frontend GET/HEAD `?noec=1` requests
-		// (never on wp-admin, REST, AJAX, CLI, Cron, or mutating HTTP methods) and lock
-		// `Cache-Control: no-store` + CDN/LiteSpeed no-cache headers late in WP's lifecycle.
+		// BEFORE anyModuleActive() so `?noec=1` always locks `no-store` even when all modules are off
+		// (never on wp-admin, REST, AJAX, CLI, Cron, or mutating HTTP methods).
 		$reqMethod = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( (string) $_SERVER['REQUEST_METHOD'] ) : 'GET';
 		$isFront   = ( 'GET' === $reqMethod || 'HEAD' === $reqMethod )
 			&& ! ( defined( 'WP_CLI' ) && WP_CLI )
@@ -106,6 +102,8 @@ final class HtmlPipeline {
 							$headers['X-LiteSpeed-Cache-Control'] = 'no-cache';
 							if ( ! empty( $sett['serve_header'] ) ) {
 								$headers['X-FeatherCache'] = 'BYPASS (noec)';
+							} else {
+								unset( $headers['X-FeatherCache'] );
 							}
 							return $headers;
 						},
@@ -118,6 +116,10 @@ final class HtmlPipeline {
 				}
 			}
 			return;
+		}
+
+		if ( ! self::anyModuleActive( $sett, $safeMode ) ) {
+			return; // Every module disabled — do not buffer at all.
 		}
 
 		// v2.0 decouples frontend optimization from page_cache=0 via CacheRules::isOptimizableRequest().

@@ -607,8 +607,9 @@ check( 'a11y: rawurldecode CJK slug + Chinese colon', false !== strpos( $cjkA11y
 // HTML minifier protections.
 check( 'minify: plain HTML comment removed', false === strpos( $out, 'build comment should disappear' ) );
 check( 'minify: IE conditional comment kept', false !== strpos( $out, '<!--[if IE]>ie<![endif]-->' ) );
-check( 'minify: <pre> whitespace intact', false !== strpos( $out, "<pre>  keep\n   whitespace  </pre>" ) );
-check( 'minify: <textarea> content intact', false !== strpos( $out, "<textarea>line1\nline2</textarea>" ) );
+$outNorm = str_replace( "\r\n", "\n", $out );
+check( 'minify: <pre> whitespace intact', false !== strpos( $outNorm, "<pre>  keep\n   whitespace  </pre>" ) );
+check( 'minify: <textarea> content intact', false !== strpos( $outNorm, "<textarea>line1\nline2</textarea>" ) );
 
 // Page cache files stored on disk for homepage!
 $homeCacheHtml = \FeatherCache\CacheStore::pagePath( false, 'https://example.test/', false );
@@ -4918,6 +4919,25 @@ check(
 	&& '' === $v221Noec0Norm
 	&& 1 === preg_match( '/\.ec-advanced-chevron\s*\{[^}]*border-right:\s*2px[^}]*border-bottom:\s*2px/s', $v220CssSrc )
 	&& false !== strpos( $v221AdminPhp, "'strong' => array()" )
+);
+
+// 22.8 Ablation-hardened regression: ?noec=1 still locks no-store and unsets stale X-FeatherCache
+// even when page_cache=0, serve_header=0, and every optimization module is disabled.
+$GLOBALS['__options']['feathercache_settings'] = array_merge(
+	\FeatherCache\Options::presets()['cache_only']['settings'],
+	array( 'page_cache' => 0, 'serve_header' => 0 )
+);
+$GLOBALS['__filters']      = array();
+$GLOBALS['__actions']      = array();
+$_SERVER['REQUEST_METHOD'] = 'GET';
+$_SERVER['REQUEST_URI']    = '/all-off-page/?noec=1';
+\FeatherCache\HtmlPipeline::boot();
+$noecAllOffHdrs = apply_filters( 'wp_headers', array( 'X-FeatherCache' => 'STALE-LEAK' ) );
+check(
+	'v2.2.1/noec-all-off: ?noec=1 locks no-store & unsets X-FeatherCache even when page_cache=0, all modules off, and serve_header=0',
+	false !== strpos( (string) ( $noecAllOffHdrs['Cache-Control'] ?? '' ), 'no-store' )
+	&& 'no-store' === ( $noecAllOffHdrs['CDN-Cache-Control'] ?? '' )
+	&& ! array_key_exists( 'X-FeatherCache', $noecAllOffHdrs )
 );
 
 // Clean up all M1 test globals before end-of-suite serve-test.php seed.

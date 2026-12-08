@@ -398,5 +398,40 @@ foreach ( array( '.github/workflows/ci.yml', '.github/workflows/release.yml' ) a
 }
 $assertRule( 'ci: workflows invoke lint-invariants.php and copy only existing paths', empty( $wfBad ), implode( '; ', $wfBad ) );
 
+/* ------------------------------------------------------------------ */
+/* 12. PHP 7.4 compatibility across production PHP (no PHP 8+ funcs)  */
+/* ------------------------------------------------------------------ */
+$php8Only   = array_flip( array( 'str_starts_with', 'str_ends_with', 'str_contains', 'array_is_list', 'fdiv', 'get_debug_type' ) );
+$php8Hits   = array();
+foreach ( $prodPhpFiles as $rel ) {
+	$scan = $scanTokens( (string) file_get_contents( $root . '/' . $rel ) );
+	foreach ( $scan['calls'] as $c ) {
+		if ( isset( $php8Only[ $c['name'] ] ) ) {
+			$php8Hits[] = "{$rel}:{$c['line']} {$c['name']}()";
+		}
+	}
+}
+$assertRule( 'compat: zero PHP 8.0+ only stdlib calls in production PHP (Requires PHP 7.4)', empty( $php8Hits ), implode( ', ', $php8Hits ) );
+
+/* ------------------------------------------------------------------ */
+/* 13. Dropin config-healing parity (ensureRuntime & bumpGeneration)  */
+/* ------------------------------------------------------------------ */
+$dropinSrc = (string) file_get_contents( $root . '/includes/Dropin.php' );
+$assertRule(
+	'dropin: ensureRuntime() and bumpGeneration() share isConfigFresh() schema validator',
+	substr_count( $dropinSrc, 'self::isConfigFresh(' ) >= 2
+);
+
+/* ------------------------------------------------------------------ */
+/* 14. HtmlPipeline::boot() diagnostic bypass ordering & serve_header */
+/* ------------------------------------------------------------------ */
+$posNoec   = strpos( $pipeSrc, 'KeyNormalizer::isNoecQuery(' );
+$posActive = strpos( $pipeSrc, 'self::anyModuleActive(' );
+$assertRule(
+	'pipeline: diagnostic ?noec bypass runs before anyModuleActive() and unsets X-FeatherCache when serve_header=0',
+	false !== $posNoec && false !== $posActive && $posNoec < $posActive
+	&& false !== strpos( $pipeSrc, "unset( \$headers['X-FeatherCache'] )" )
+);
+
 echo "\nLINT SUMMARY: {$pass} passed, {$fail} failed.\n";
 exit( $fail ? 1 : 0 );

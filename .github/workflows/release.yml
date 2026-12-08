@@ -52,7 +52,7 @@ jobs:
         run: |
           rm -rf tests/tmp tests/expected.html /tmp/fc-release
           mkdir -p /tmp/fc-release/feathercache
-          cp -a advanced-cache.php feathercache.php uninstall.php includes README.md README.zh-CN.md readme.txt AGENTS.md CHANGELOG.md LICENSE SECURITY.md docs /tmp/fc-release/feathercache/
+          cp -a advanced-cache.php feathercache.php uninstall.php includes README.md readme.txt AGENTS.md CHANGELOG.md LICENSE SECURITY.md /tmp/fc-release/feathercache/
           (cd /tmp/fc-release && zip -r -q evolutioncache.zip feathercache && sha256sum evolutioncache.zip > evolutioncache.zip.sha256)
           python3 - <<'PY'
           import zipfile, sys

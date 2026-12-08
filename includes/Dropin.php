@@ -131,6 +131,24 @@ final class Dropin {
 	 * wiped, corrupted, or outdated. Removes drop-in when page_cache is off.
 	 * Skips repeated install() writes when a foreign drop-in exists or backoff is active.
 	 */
+	/**
+	 * Single source of truth validating that a decoded config.json matches the current schema.
+	 * Shared by ensureRuntime() and bumpGeneration() so upgrades never leave stale partial configs.
+	 *
+	 * @param mixed $decoded
+	 */
+	private static function isConfigFresh( $decoded ): bool {
+		if ( ! is_array( $decoded ) || ! isset( $decoded['v'] ) || (int) $decoded['v'] < self::CONFIG_VERSION ) {
+			return false;
+		}
+		foreach ( array( 'gen', 'home_base', 'hdr', 'lang_prefixes' ) as $reqKey ) {
+			if ( ! array_key_exists( $reqKey, $decoded ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	public static function ensureRuntime( bool $force = false ): void {
 		$sett = Options::all();
 		if ( empty( $sett['page_cache'] ) ) {
@@ -144,7 +162,7 @@ final class Dropin {
 			$raw = @file_get_contents( $cfgFile );
 			if ( is_string( $raw ) && '' !== $raw ) {
 				$decoded = json_decode( $raw, true );
-				if ( is_array( $decoded ) && isset( $decoded['v'] ) && (int) $decoded['v'] >= self::CONFIG_VERSION && array_key_exists( 'home_base', $decoded ) ) {
+				if ( self::isConfigFresh( $decoded ) ) {
 					$cfgValid = true;
 				}
 			}
@@ -186,7 +204,7 @@ final class Dropin {
 			if ( is_readable( $cfgFile ) ) {
 				$raw     = @file_get_contents( $cfgFile );
 				$decoded = ( is_string( $raw ) && '' !== $raw ) ? json_decode( $raw, true ) : null;
-				if ( is_array( $decoded ) && isset( $decoded['v'] ) && (int) $decoded['v'] >= self::CONFIG_VERSION && array_key_exists( 'home_base', $decoded ) ) {
+				if ( self::isConfigFresh( $decoded ) ) {
 					$cfg = $decoded;
 				}
 			}

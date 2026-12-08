@@ -102,7 +102,7 @@ EvolutionCache 从第一行代码起就按真实业务体验设计：
 
 ## 五、工程架构与技术原理（开发者参考）
 
-> 下文面向架构师、运维工程师与接入 EvolutionCache 的 AI Agent。完整接口规范、目录结构与安全红线另见 **[`AGENTS.md`](AGENTS.md)**。
+> 下文面向架构师、运维工程师与接入 EvolutionCache 的 AI Agent。所有静态安全与架构红线均由 [`tests/lint-invariants.php`](tests/lint-invariants.php) 自动强制校验。
 
 ### 1. 请求生命周期（命中零双倍 IO · 未命中确定性单次优化）
 
@@ -168,12 +168,12 @@ wp evolutioncache config                              # 重建 config.json 并�
 - **运行环境**：WordPress `5.8+` · PHP `7.4` / `8.2` / `8.4` · Apache / Nginx / OpenResty / LiteSpeed（Hostinger）
 - **本地零依赖自动化门禁**（无需数据库与独立 Web 服务器）：
   ```bash
-  php tests/run-tests.php   # Phase A：393 项单元、管线、JS 运行态与后台 UI 断言
-  php tests/serve-test.php  # Phase B：43 项真实 HTTP Drop-in 端到端断言
+  - `php tests/lint-invariants.php` # 静态安全、纯 PHP Drop-in 与版本一致性门禁
+  - `php tests/run-tests.php`   # Phase A：单元测试、前端管线与后台 UI 断言
+  - `php tests/serve-test.php`  # Phase B：真实 HTTP Drop-in 端到端断言
   ```
 - **延伸文档**：
-  - [AI 接管完整规范（AGENTS.md）](AGENTS.md) · [AI 集成实战指南](docs/AI-INTEGRATION.zh-CN.md)
-  - [主题与服务器兼容性说明](docs/COMPATIBILITY.md) · [安全架构说明](SECURITY.md) · [更新日志](CHANGELOG.md)
+  - [安全通告流程（SECURITY.md）](SECURITY.md) · [更新日志（CHANGELOG.md）](CHANGELOG.md) · [验证命令（AGENTS.md）](AGENTS.md)
 
 ---
 
