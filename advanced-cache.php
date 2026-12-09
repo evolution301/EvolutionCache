@@ -146,9 +146,6 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 				}
 			}
 		}
-		if ( ! $noecSeen ) {
-			$isNoecActive = false;
-		}
 		$qp = array();
 		@parse_str( $query, $qp );
 		if ( is_array( $qp ) && ! empty( $qp ) ) {

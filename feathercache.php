@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       EvolutionCache
  * Description:       面向现代 AI 建站 WordPress 的轻量级整页缓存与双 100 前端加速引擎（纯体分离 Brotli/Gzip + SWR + LiteSpeed 联动 + CSS/JS/LCP/字体/Section 优化）。Fail-open 设计，零第三方依赖、零外网请求、零遥测。
- * Version:           2.4.0
+ * Version:           2.4.1
  * Update URI:        https://github.com/evolution301/EvolutionCache
  * Requires at least: 5.8
  * Requires PHP:      7.4
@@ -16,7 +16,7 @@ namespace FeatherCache;
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'FEATHERCACHE_VERSION', '2.4.0' );
+define( 'FEATHERCACHE_VERSION', '2.4.1' );
 define( 'FEATHERCACHE_FILE', __FILE__ );
 define( 'FEATHERCACHE_DIR', __DIR__ . '/' );
 define( 'FEATHERCACHE_CACHE_DIR', WP_CONTENT_DIR . '/cache/feathercache/' );

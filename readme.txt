@@ -4,7 +4,7 @@ Tags: performance, cache, pagespeed, brotli, lcp, core-web-vitals
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.4.0
+Stable tag: 2.4.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -32,6 +32,9 @@ EvolutionCache v2.3 面向全生态 WordPress 网站（Elementor / Hello Element
 2. 无需额外配置即可生效；后台左侧菜单 "EvolutionCache" 可查看状态、获取 AI 接管密钥或展开高级设置。
 
 == Changelog ==
+
+= 2.4.1 =
+* 修复 `advanced-cache.php` 在带查询参数请求中因 `v2.4.0` 重构残留的 `Undefined variable $noecSeen` PHP Warning，并在 `tests/serve-test.php` 新增真实 HTTP 全程零 PHP Warning/Notice/Undefined variable 硬断言门禁
 
 = 2.4.0 =
 * 安全纵深加固（面向开源白盒防护）：运行时配置由明文 `config.json` 升级为带 `<?php die(); ?>` 封皮的 `config.php`（自动清除历史明文 `config.json`），在未配置 Nginx 拒绝规则的裸主机上外网直访返回 0 字节空白，彻底阻断内部 `rv_secret` 签名密钥与排除规则泄露；读取端仍以纯数据方式解析，零 `include`/`eval` 零 RCE 风险

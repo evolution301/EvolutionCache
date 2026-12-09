@@ -144,13 +144,15 @@ $routerCode = "<?php\n"
 file_put_contents( $routerPath, $routerCode );
 
 // Spawn built-in PHP server directly (array form bypasses cmd.exe/sh so proc_terminate kills php -S cleanly).
-// Redirect child stdio to NUL / /dev/null so parent stdout pipelines never hang waiting on child descriptors.
-$devNull = ( DIRECTORY_SEPARATOR === '\\' ) ? 'NUL' : '/dev/null';
-$cmd     = array( PHP_BINARY, '-S', '127.0.0.1:' . $port, $routerPath );
-$spec    = array(
+// Capture stderr to a temporary log file so we assert ZERO PHP Warnings/Notices/Deprecations across every live drop-in request!
+$devNull   = ( DIRECTORY_SEPARATOR === '\\' ) ? 'NUL' : '/dev/null';
+$errLog    = WP_CONTENT_DIR . '/serve-stderr.log';
+@unlink( $errLog );
+$cmd       = array( PHP_BINARY, '-d', 'display_errors=0', '-d', 'log_errors=1', '-d', 'error_reporting=' . E_ALL, '-S', '127.0.0.1:' . $port, $routerPath );
+$spec      = array(
 	0 => array( 'file', $devNull, 'r' ),
 	1 => array( 'file', $devNull, 'w' ),
-	2 => array( 'file', $devNull, 'w' ),
+	2 => array( 'file', $errLog, 'w' ),
 );
 $proc = proc_open( $cmd, $spec, $pipes );
 if ( ! is_resource( $proc ) ) {
@@ -159,11 +161,12 @@ if ( ! is_resource( $proc ) ) {
 }
 
 register_shutdown_function(
-	function () use ( $proc ) {
+	function () use ( $proc, $errLog ) {
 		if ( is_resource( $proc ) ) {
 			@proc_terminate( $proc, 9 );
 			@proc_close( $proc );
 		}
+		@unlink( $errLog );
 	}
 );
 
@@ -563,6 +566,17 @@ check_serve(
 $GLOBALS['__home_base'] = 'https://example.test';
 unset( $GLOBALS['__options']['trp_settings'], $GLOBALS['__options']['icl_sitepress_settings'], $GLOBALS['__options']['trp_ald_settings'] );
 \FeatherCache\Dropin::writeConfig();
+
+// Assert ZERO PHP Warnings / Notices / Errors / Deprecated emitted by advanced-cache.php across all 43+ real-HTTP requests.
+$serveStderr = is_readable( $errLog ) ? (string) file_get_contents( $errLog ) : '';
+$hasPhpWarn  = 1 === preg_match( '/PHP (?:Warning|Notice|Fatal error|Parse error|Deprecated)|Undefined (?:variable|array key)/i', $serveStderr );
+check_serve(
+	'serve/v2.4.1: zero PHP Warnings/Notices/Undefined variables across entire real-HTTP drop-in run',
+	! $hasPhpWarn
+);
+if ( $hasPhpWarn ) {
+	echo "STDERR_SNIPPET:\n" . substr( $serveStderr, 0, 800 ) . "\n";
+}
 
 echo "\nSERVE SUMMARY: {$pass} passed, {$fail} failed.\n";
 echo ( $fail ? "SERVE FAILED: {$fail} assertion(s)\n" : "ALL SERVE TESTS PASSED\n" );

@@ -3,6 +3,12 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.4.1] - 2026-12-09
+
+### Fixed / 修复
+- Removed stale `$noecSeen` reference in `advanced-cache.php` left over from the v2.4.0 `?noec` refactor that triggered an `Undefined variable $noecSeen` PHP Warning on requests with query parameters.
+- Added a zero-warning/zero-notice stderr assertion across all real-HTTP drop-in requests in `tests/serve-test.php` so any future undefined variable or PHP warning fails CI immediately.
+
 ## [2.4.0] - 2026-12-09
 
 ### Security / 安全加固
