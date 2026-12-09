@@ -89,7 +89,8 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 	if ( 1 === preg_match( '#/(feed|rdf|rss|rss2|atom)/?$#i', $normPath ) ) {
 		return;
 	}
-	$isNoecActive = false;
+	$noecParamFound = false;
+	$noecRawVal     = null;
 	if ( '' !== $query ) {
 		if ( 1 === preg_match( '/(^|&)(?:feed|sitemap|preview|preview_id|preview_nonce|download_file|trp-edit-translation|customize_changeset_uuid|customize_theme|customize_messenger_channel|wp_scrape_key|rest_route|wc-ajax|elementor-preview|elementor_library|elementor_ajax|fl_builder|et_fb|bricks|vc_editable)(?:=|&|$)/i', $query ) ) {
 			return;
@@ -119,7 +120,6 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 			'bricks'                      => true,
 			'vc_editable'                 => true,
 		);
-		$noecSeen = false;
 		foreach ( explode( '&', $query ) as $pair ) {
 			if ( '' === $pair ) {
 				continue;
@@ -131,10 +131,8 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 			$brPos = strpos( $kDec, '[' );
 			$kBase = ( false === $brPos ) ? $kDec : substr( $kDec, 0, $brPos );
 			if ( 'noec' === $kBase ) {
-				$noecSeen     = true;
-				$isNoecActive = ( null === $rawV )
-					? true
-					: ! in_array( strtolower( trim( rawurldecode( $rawV ) ) ), array( '0', 'false', 'off', 'no' ), true );
+				$noecParamFound = true;
+				$noecRawVal     = ( null === $rawV ) ? null : strtolower( trim( rawurldecode( $rawV ) ) );
 				continue;
 			}
 			if ( isset( $excludedQueryKeys[ $kBase ] ) ) {
@@ -184,16 +182,23 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 	}
 
 	/* -----------------------------------------------------------------
-	 * 3. Load pure-data runtime config.json (v3)
+	 * 3. Load guarded pure-data runtime config.php (v3, legacy config.json fallback)
 	 * --------------------------------------------------------------- */
 
 	$root = WP_CONTENT_DIR . '/cache/feathercache/';
 	if ( ! is_dir( $root ) ) {
 		return;
 	}
-	$cfgRaw = @file_get_contents( $root . 'config.json' );
+	$cfgRaw = @file_get_contents( $root . 'config.php' );
+	if ( ! is_string( $cfgRaw ) || '' === $cfgRaw ) {
+		$cfgRaw = @file_get_contents( $root . 'config.json' );
+	}
 	if ( ! is_string( $cfgRaw ) || '' === $cfgRaw ) {
 		return;
+	}
+	if ( 0 === strpos( $cfgRaw, '<?php' ) ) {
+		$nlPos  = strpos( $cfgRaw, "\n" );
+		$cfgRaw = ( false !== $nlPos ) ? substr( $cfgRaw, $nlPos + 1 ) : '';
 	}
 	$cfg = json_decode( $cfgRaw, true );
 	if ( ! is_array( $cfg ) || empty( $cfg['v'] ) || (int) $cfg['v'] < 3 ) {
@@ -220,8 +225,35 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 		return;
 	}
 
-	// Emit diagnostic bypass headers ONLY for frontend requests after subdirectory admin checks
-	// and config load so `serve_header=0` is respected and CDN/LiteSpeed layers never cache `?noec=1`.
+	// Evaluate `?noec` authorization (v2.4.0 anti-DoS hardening):
+	// Allowed ONLY when (a) noec_pub=1, (b) logged-in WP cookie present, OR (c) constant-time token match.
+	// Unauthorized anonymous `?noec=1` is ignored and stripped below so attackers hit static cache (0 origin DoS).
+	$isNoecActive = false;
+	if ( $noecParamFound ) {
+		$noecPub  = ! empty( $cfg['noec_pub'] );
+		$noecTok  = ( isset( $cfg['noec_tok'] ) && is_string( $cfg['noec_tok'] ) ) ? strtolower( $cfg['noec_tok'] ) : '';
+		$hasWpLog = false;
+		if ( ! empty( $_COOKIE ) && is_array( $_COOKIE ) ) {
+			foreach ( array_keys( $_COOKIE ) as $ck ) {
+				if ( is_string( $ck ) && 0 === strpos( $ck, 'wordpress_logged_in_' ) ) {
+					$hasWpLog = true;
+					break;
+				}
+			}
+		}
+		if ( null === $noecRawVal ) {
+			$isNoecActive = $noecPub || $hasWpLog;
+		} elseif ( ! in_array( $noecRawVal, array( '0', 'false', 'off', 'no', '' ), true ) ) {
+			if ( '' !== $noecTok && hash_equals( $noecTok, $noecRawVal ) ) {
+				$isNoecActive = true;
+			} elseif ( $noecPub || $hasWpLog ) {
+				$isNoecActive = true;
+			}
+		}
+	}
+
+	// Emit diagnostic bypass headers ONLY for authorized frontend requests after subdirectory admin checks
+	// and config load so `serve_header=0` is respected and CDN/LiteSpeed layers never cache diagnostic bypasses.
 	if ( $isNoecActive ) {
 		if ( ! headers_sent() ) {
 			header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0', true );
@@ -301,8 +333,8 @@ define( 'FEATHERCACHE_DROPIN_RAN', true );
 		foreach ( $params as $k => $v ) {
 			$ks    = (string) $k;
 			$lower = strtolower( $ks );
-			// Strip explicitly falsy `?noec=0|false|off|no` so normal cache hits cleanly.
-			if ( 'noec' === $lower && ! is_array( $v ) && in_array( strtolower( trim( (string) $v ) ), array( '0', 'false', 'off', 'no' ), true ) ) {
+			// Strip non-bypass `noec` params (falsy or unauthorized anonymous probes) so static cache hits cleanly.
+			if ( 'noec' === $lower && ! is_array( $v ) ) {
 				continue;
 			}
 			$ignored = false;

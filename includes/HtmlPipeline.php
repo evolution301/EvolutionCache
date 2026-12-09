@@ -73,12 +73,14 @@ final class HtmlPipeline {
 			&& ! ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST )
 			&& ! ( defined( 'WP_IMPORTING' ) && WP_IMPORTING )
 			&& ! ( function_exists( 'is_admin' ) && is_admin() );
-		$reqParsed = $isFront ? KeyNormalizer::parseRequestUri( isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '' ) : null;
-		if ( null !== $reqParsed && KeyNormalizer::isNoecQuery( $reqParsed['query'] ) ) {
+		$reqParsed   = $isFront ? KeyNormalizer::parseRequestUri( isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '' ) : null;
+		$allowNoecPb = ! empty( $sett['noec_public'] )
+			|| ( function_exists( 'current_user_can' ) && current_user_can( 'manage_options' ) );
+		if ( null !== $reqParsed && KeyNormalizer::isNoecQuery( $reqParsed['query'], Options::noecToken(), $allowNoecPb ) ) {
 			$homeBase = class_exists( Dropin::class )
 				? Dropin::homeBase()
 				: KeyNormalizer::normalizeHomeBase( (string) wp_parse_url( home_url(), PHP_URL_PATH ) );
-			if ( ! KeyNormalizer::isHardExcludedPath( $reqParsed['path'], '', $homeBase ) ) {
+			if ( ! KeyNormalizer::isHardExcludedPath( $reqParsed['path'], '', $homeBase, false ) ) {
 				$emitNoecHeaders = static function () use ( $sett ): void {
 					if ( ! headers_sent() ) {
 						header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0', true );

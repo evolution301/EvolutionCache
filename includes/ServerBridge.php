@@ -217,18 +217,10 @@ final class ServerBridge {
 	 * Check whether config.json previously recorded a verified non-LiteSpeed HTTP server (`is_ls === 0`).
 	 */
 	private static function isKnownNonLiteSpeed(): bool {
-		if ( ! class_exists( Dropin::class ) ) {
+		if ( ! class_exists( Dropin::class ) || ! method_exists( Dropin::class, 'readConfigFile' ) ) {
 			return false;
 		}
-		$cfgFile = Dropin::configPath();
-		if ( ! is_readable( $cfgFile ) ) {
-			return false;
-		}
-		$raw = @file_get_contents( $cfgFile );
-		if ( ! is_string( $raw ) || '' === $raw ) {
-			return false;
-		}
-		$cfg = json_decode( $raw, true );
+		$cfg = Dropin::readConfigFile();
 		return is_array( $cfg ) && array_key_exists( 'is_ls', $cfg ) && 0 === (int) $cfg['is_ls'];
 	}
 

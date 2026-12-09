@@ -30,6 +30,8 @@ final class Admin {
 	 */
 	const NON_FLUSH_KEYS = array(
 		'api_key',
+		'api_key_enabled',
+		'noec_public',
 		'warmer_enabled',
 		'warmer_limit',
 		'purge_mode',
@@ -320,12 +322,13 @@ final class Admin {
 					$baseNoec .= ( false === strpos( $baseNoec, '?' ) ? '?' : '&' ) . http_build_query( $qParams );
 				}
 			}
-			$noecUrl = add_query_arg( 'noec', '1', $baseNoec );
+			$noecParamVal = ! empty( Options::all()['noec_public'] ) ? '1' : Options::noecToken();
+			$noecUrl      = add_query_arg( 'noec', $noecParamVal, $baseNoec );
 			$bar->add_node(
 				array(
 					'id'     => 'evolutioncache-noec-preview',
 					'parent' => 'evolutioncache',
-					'title'  => '原样无优化对比 (?noec=1)',
+					'title'  => '原样无优化对比 (?noec)',
 					'href'   => $noecUrl,
 					'meta'   => array(
 						'target' => '_blank',
@@ -951,7 +954,9 @@ final class Admin {
 		$isSafeMode   = Options::isSafeMode();
 		$snapshot     = Options::getSnapshot();
 		$homeUrl      = Dropin::canonicalHomeUrl( '/' );
-		$noecHomeUrl  = add_query_arg( 'noec', '1', $homeUrl );
+		$noecToken    = Options::noecToken();
+		$noecParam    = ! empty( $s['noec_public'] ) ? 'noec=1' : ( 'noec=' . $noecToken );
+		$noecHomeUrl  = add_query_arg( 'noec', ! empty( $s['noec_public'] ) ? '1' : $noecToken, $homeUrl );
 		$langPrefixes = Dropin::detectLangPrefixes();
 		$evotOpt      = get_option( 'evolution_translate_settings', array() );
 		$evotActive   = defined( 'EVOT_VERSION' )
@@ -1047,6 +1052,7 @@ final class Admin {
 			. "wp evolutioncache warm --limit=200 --budget=0 --reset\n"
 			. 'wp evolutioncache config';
 
+		$aiNoecHint = ! empty( $s['noec_public'] ) ? 'noec=1' : 'noec=YOUR_NOEC_TOKEN';
 		$aiPromptSnippet = "请帮我排查并修复 WordPress 站点（" . $homeUrl . "）在开启 EvolutionCache 缓存插件后的页面异常。\n\n"
 			. "【问题现象】（请把你遇到的具体页面和故障写在这里，例如：产品页点击图片不弹画册 / 手机端首页排版错位）\n\n"
 			. "【EvolutionCache 管理接口】\n"
@@ -1056,7 +1062,7 @@ final class Admin {
 			. "- 改配置: POST " . $restSett . " (支持 append/remove 增量白名单、preset: turbo|balanced|cache_only、safe_mode: true|false、rollback: true)\n"
 			. "- 精准清缓: POST " . $restPurge . " (body: {\"urls\":[\"/问题路径/\"]})\n\n"
 			. "【请严格按以下 4 步执行】\n"
-			. "1. 先对比「问题页 URL」与「问题页 URL?noec=1」（?noec=1 会彻底跳过缓存与所有 JS/CSS/图片优化），确认是否是 EvolutionCache 引起的，并定位具体冲突的脚本/样式/标签。\n"
+			. "1. 先对比「问题页 URL」与「问题页 URL?" . $aiNoecHint . "」（该诊断参数会彻底跳过缓存与所有 JS/CSS/图片优化），确认是否是 EvolutionCache 引起的，并定位具体冲突的脚本/样式/标签。\n"
 			. "2. 优先最小范围精准修复：用 POST /settings 的 append 仅将冲突关键词追加到 js_delay_exclude、css_exclude 或 exclude_urls，尽量保住整站极速双 100 配置。\n"
 			. "3. 如需临时止血，可先发 {\"preset\":\"balanced\"} 或 {\"safe_mode\":true}；任何改动都会自动保留快照，发 {\"rollback\":true} 即可还原。\n"
 			. "4. 修改后清缓并再次访问干净 URL 实测验证，最后用中文告诉我改了哪一项、验证结果如何。";
@@ -1718,6 +1724,8 @@ final class Admin {
 										self::renderSwitchRow( 'litespeed_bridge', 'Hostinger / LiteSpeed 原生联动', '仅在 LiteSpeed 环境下输出 <code>X-LiteSpeed-Tag</code> 与按标签清除头。', $s );
 										self::renderSwitchRow( 'minify_html', '安全压缩 HTML 空白与注释', '自动保护 <code>&lt;pre&gt;</code>、<code>&lt;textarea&gt;</code>、<code>&lt;script&gt;</code>、<code>&lt;style&gt;</code>。', $s );
 										self::renderSwitchRow( 'serve_header', '输出 X-FeatherCache 诊断头', '在响应头中标记 <code>HIT</code> / <code>STALE</code> / <code>MISS</code> / <code>BYPASS (noec)</code>。', $s );
+										self::renderSwitchRow( 'api_key_enabled', '启用外部 AI 接管 API 密钥 (X-EvolutionCache-Key)', '允许 AI 工具或脚本凭密钥调用 REST 接口（自带单 IP 防爆破限流）；若暂不使用外部 AI 接管可随时关闭，关闭后仅允许管理员登录态访问。', $s );
+										self::renderSwitchRow( 'noec_public', '允许匿名访客使用公开 ?noec=1（关闭更防击穿）', '默认关闭以防恶意脚本用 <code>?noec=1</code> 绕过缓存打穿源站：已登录管理员仍可直接用 <code>?noec=1</code>，匿名/AI 排查请使用站点专属口令 <code>?' . esc_html( $noecParam ) . '</code>。', $s );
 										?>
 									</div>
 								</div>
@@ -1945,11 +1953,14 @@ final class Admin {
 					<div class="ec-card-head">
 						<div>
 							<h2 class="ec-card-title">AI 接管认证密钥 (X-EvolutionCache-Key)</h2>
-							<p class="ec-card-desc">供外部 AI 代理、部署脚本与 CI/CD 安全调用全部管理端点（仅限操作插件自身白名单配置与缓存，绝不暴露服务器权限）。</p>
+							<p class="ec-card-desc">供外部 AI 代理、部署脚本与 CI/CD 安全调用全部管理端点（仅限操作插件自身白名单配置与缓存，自带防爆破限流，绝不暴露服务器权限）。</p>
 						</div>
+						<span class="ec-pill <?php echo ! empty( $s['api_key_enabled'] ) ? 'ec-pill--ok' : 'ec-pill--muted'; ?>">
+							<span class="ec-pill-dot" aria-hidden="true"></span><?php echo ! empty( $s['api_key_enabled'] ) ? '密钥接入已开启' : '密钥接入已停用'; ?>
+						</span>
 					</div>
 					<div class="ec-card-body">
-						<div class="ec-key-box" data-ec-key-vault data-ec-key="<?php echo esc_attr( $rawKey ); ?>" data-ec-masked="<?php echo esc_attr( $maskedKey ); ?>">
+						<div class="ec-key-box" data-ec-key-vault data-ec-key="<?php echo esc_attr( $rawKey ); ?>" data-ec-masked="<?php echo esc_attr( $maskedKey ); ?>" data-ec-noec-token="<?php echo esc_attr( $noecToken ); ?>">
 							<code class="ec-key-display" data-ec-key-display><?php echo esc_html( $maskedKey ); ?></code>
 							<button type="button" class="button ec-btn" data-ec-reveal-key aria-pressed="false">显示密钥</button>
 							<button type="button" class="button ec-btn" data-ec-copy-key>复制密钥</button>

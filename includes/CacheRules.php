@@ -48,7 +48,12 @@ final class CacheRules {
 			? Dropin::homeBase()
 			: KeyNormalizer::normalizeHomeBase( (string) wp_parse_url( home_url(), PHP_URL_PATH ) );
 
-		if ( KeyNormalizer::isHardExcludedPath( $parsed['path'], $parsed['query'], $homeBase ) ) {
+		if ( KeyNormalizer::isHardExcludedPath( $parsed['path'], $parsed['query'], $homeBase, false ) ) {
+			return false;
+		}
+		$allowNoecPub = ! empty( $sett['noec_public'] )
+			|| ( function_exists( 'current_user_can' ) && current_user_can( 'manage_options' ) );
+		if ( KeyNormalizer::isNoecQuery( $parsed['query'], Options::noecToken(), $allowNoecPub ) ) {
 			return false;
 		}
 

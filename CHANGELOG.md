@@ -3,6 +3,20 @@
 All notable changes are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 版本遵循 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
+## [2.4.0] - 2026-12-09
+
+### Security / 安全加固
+- **Guarded `config.php` Runtime Storage (`Dropin.php` + `advanced-cache.php`)**:
+  - Replaced plaintext `wp-content/cache/feathercache/config.json` with `config.php` prefixed by `<?php die(); ?>\n` (automatically deleting legacy `config.json` on write/upgrade). Direct web requests on unconfigured Nginx/OpenResty hosts now receive 0 bytes instead of leaking `rv_secret` and exclusion rules, while readers parse pure JSON data without ever executing `include`/`eval` on cache directory files.
+- **Anti-DoS Tokenized `?noec` Diagnostic Bypass (`Options.php` + `KeyNormalizer.php` + `advanced-cache.php` + `CacheRules.php` + `HtmlPipeline.php` + `Admin.php`)**:
+  - Added `noec_public` (default `0`) and HMAC-derived 12-hex `Options::noecToken()` (auto-rotates with `api_key`). Logged-in admins can still use `?noec=1`, while anonymous/AI troubleshooting uses `?noec=<token>` (auto-filled in admin toolbar, overview button, and AI troubleshooting prompt). Unauthorized anonymous `?noec=1` requests are stripped and served directly from static cache (`HIT (d)`), eliminating cache-busting origin DoS.
+- **REST API Key Rate-Limiting & Kill-Switch (`Rest.php` + `Options.php` + `Admin.php`)**:
+  - Added `api_key_enabled` toggle (default `1`, toggleable off anytime to restrict management strictly to logged-in WP admins; returns `403 ec_api_key_disabled` when off).
+  - Added anonymized per-IP transient throttling (`10` failed attempts per `15` min window -> `429 ec_rate_limited`, cleared on valid auth).
+- **Defense-in-Depth File Read Allowlist & CSS XSS Hardening (`CacheStore.php` + `Options.php` + `tests/lint-invariants.php`)**:
+  - Enforced a strict static-asset extension allowlist (`ALLOWED_LOCAL_READ_EXTS`) inside `CacheStore::verifyContainedFile()`, physically blocking `.php`/`.env`/`.sql`/`.log`/`.json`/dotfiles even under compromised `custom_path_aliases`.
+  - Extended `Options::sanitizeCss()` to neutralize `<script`, `<iframe`, `expression(`, `javascript:`, `vbscript:`, and `data:text/html` payloads.
+
 ## [2.3.2] - 2026-12-08
 
 ### Fixed / 修复

@@ -48,6 +48,8 @@ final class Options {
 		'warmer_enabled',
 		'purge_on_save',
 		'github_updates',
+		'api_key_enabled',
+		'noec_public',
 		// CSS.
 		'css_minify',
 		'css_defer',
@@ -128,6 +130,8 @@ final class Options {
 			'warmer_enabled'        => 1,
 			'warmer_limit'          => 150,
 			'github_updates'        => 1,
+			'api_key_enabled'       => 1,
+			'noec_public'           => 0,
 			'exclude_urls'          => "/cart\n/checkout\n/my-account",
 			'query_whitelist'       => "p\npage_id\npage\npaged\nlang\ntrp-language\npost_type\ncpage",
 			'query_ignore'          => self::defaultIgnoredParams(),
@@ -663,13 +667,25 @@ final class Options {
 	public static function sanitizeCss( string $css ): string {
 		$css = str_replace( "\x00", '', $css );
 		$css = str_replace( array( "\r\n", "\r" ), "\n", $css );
-		// Neutralize any </style closing tag sequence (with optional whitespace).
+		// Neutralize closing </style and embedded HTML/script/XSS vectors.
 		$css = (string) preg_replace( '#<\s*/\s*style#i', '<\\/style', $css );
+		$css = (string) preg_replace( '#<\s*/?\s*(?:script|iframe|object|embed)\b#i', '/*blocked*/', $css );
+		$css = (string) preg_replace( '/\bexpression\s*\(/i', '/*blocked*/(', $css );
+		$css = (string) preg_replace( '/(?:java|vb)script\s*:/i', 'blocked:', $css );
+		$css = (string) preg_replace( '/data\s*:\s*text\/html/i', 'blocked:', $css );
 		// Cap manually entered critical CSS at 64 KB to keep <head> sane.
 		if ( strlen( $css ) > 65536 ) {
 			$css = substr( $css, 0, 65536 );
 		}
 		return trim( $css );
+	}
+
+	/**
+	 * Site-specific 12-hex diagnostic bypass token derived via HMAC from api_key.
+	 * Rotates automatically whenever the API key rotates; zero extra DB options.
+	 */
+	public static function noecToken(): string {
+		return substr( hash_hmac( 'sha256', 'ec-noec-v1', self::ensureApiKey() ), 0, 12 );
 	}
 
 	/**

@@ -104,11 +104,17 @@ final class KeyNormalizer {
 
 	/**
 	 * Check whether a query string explicitly requests raw uncached/unoptimized
-	 * diagnostic passthrough via `?noec=1` (or bare `?noec`).
-	 * Explicit falsy values (`?noec=0`, `?noec=false`, `?noec=off`, `?noec=no`)
-	 * do NOT bypass — they flow through normal cache & optimization.
+	 * diagnostic passthrough via `?noec=...`.
+	 *
+	 * Security model (v2.4.0):
+	 *  - Explicit falsy values (`0`, `false`, `off`, `no`) NEVER bypass.
+	 *  - When `$allowPublic` is true (public diagnostic mode or logged-in admin),
+	 *    truthy `?noec=1` / bare `?noec` bypasses.
+	 *  - When `$allowPublic` is false (default anonymous anti-DoS mode), ONLY a
+	 *    constant-time match against the site's 12-hex `$token` (`?noec=<token>`)
+	 *    bypasses; unauthorized `?noec=1` is ignored so attackers cannot bust cache.
 	 */
-	public static function isNoecQuery( string $query ): bool {
+	public static function isNoecQuery( string $query, string $token = '', bool $allowPublic = true ): bool {
 		if ( '' === $query ) {
 			return false;
 		}
@@ -129,10 +135,16 @@ final class KeyNormalizer {
 			}
 			$found = true;
 			if ( null === $rawV ) {
-				$active = true;
+				$active = $allowPublic;
 			} else {
-				$vDec   = strtolower( trim( rawurldecode( $rawV ) ) );
-				$active = ! in_array( $vDec, array( '0', 'false', 'off', 'no' ), true );
+				$vDec = strtolower( trim( rawurldecode( $rawV ) ) );
+				if ( in_array( $vDec, array( '0', 'false', 'off', 'no', '' ), true ) ) {
+					$active = false;
+				} elseif ( '' !== $token && hash_equals( strtolower( $token ), $vDec ) ) {
+					$active = true;
+				} else {
+					$active = $allowPublic;
+				}
 			}
 		}
 		return $found && $active;
@@ -258,7 +270,7 @@ final class KeyNormalizer {
 	 * Segment-aware for feeds and subdirectory installs so '/feedback/' and
 	 * '/subblog/guides/my-wp-admin-tutorial/' are NOT falsely excluded.
 	 */
-	public static function isHardExcludedPath( string $path, string $query = '', string $homeBase = '' ): bool {
+	public static function isHardExcludedPath( string $path, string $query = '', string $homeBase = '', bool $checkNoec = true ): bool {
 		$normPath     = self::collapseSlashDotSegments( $path );
 		$adminPattern = '#^/(wp-admin|wp-login\.php|wp-json|xmlrpc\.php|wp-cron\.php|wp-sitemap|elementor_library)(/|$|\.)#i';
 		if ( 1 === preg_match( $adminPattern, $normPath ) ) {
@@ -273,7 +285,7 @@ final class KeyNormalizer {
 			return true;
 		}
 		if ( '' !== $query ) {
-			if ( self::isNoecQuery( $query ) ) {
+			if ( $checkNoec && self::isNoecQuery( $query ) ) {
 				return true;
 			}
 			if ( 1 === preg_match( '/(^|&)(?:feed|sitemap|preview|preview_id|preview_nonce|download_file|trp-edit-translation|customize_changeset_uuid|customize_theme|customize_messenger_channel|wp_scrape_key|rest_route|wc-ajax|elementor-preview|elementor_library|elementor_ajax|fl_builder|et_fb|bricks|vc_editable)(?:=|&|$)/i', $query ) ) {
@@ -486,8 +498,8 @@ final class KeyNormalizer {
 		}
 		foreach ( $params as $k => $v ) {
 			$ks = (string) $k;
-			// Strip explicitly falsy `?noec=0|false|off|no` so normal cache hits cleanly.
-			if ( 'noec' === strtolower( $ks ) && ! is_array( $v ) && in_array( strtolower( trim( (string) $v ) ), array( '0', 'false', 'off', 'no' ), true ) ) {
+			// Strip non-bypass `noec` values (falsy or unauthorized anonymous probes) so normal cache hits cleanly.
+			if ( 'noec' === strtolower( $ks ) && ! is_array( $v ) ) {
 				continue;
 			}
 			if ( self::isIgnoredParam( $ks, $ignoredRules ) ) {

@@ -738,12 +738,42 @@ final class CacheStore {
 		return null;
 	}
 
+	/** Static asset file extensions allowed to be read via urlToPath() (physically blocks .php/.env/.sql/.json/.log). */
+	const ALLOWED_LOCAL_READ_EXTS = array(
+		'css'   => true,
+		'js'    => true,
+		'mjs'   => true,
+		'map'   => true,
+		'png'   => true,
+		'jpg'   => true,
+		'jpeg'  => true,
+		'gif'   => true,
+		'webp'  => true,
+		'avif'  => true,
+		'svg'   => true,
+		'ico'   => true,
+		'woff'  => true,
+		'woff2' => true,
+		'ttf'   => true,
+		'otf'   => true,
+		'eot'   => true,
+	);
+
 	/**
-	 * Verify candidate file exists and is strictly inside ABSPATH or WP_CONTENT_DIR.
+	 * Verify candidate file exists, has an allowlisted static asset extension,
+	 * and is strictly inside ABSPATH or WP_CONTENT_DIR.
 	 */
 	private static function verifyContainedFile( string $candidate ): ?string {
 		$file = realpath( $candidate );
 		if ( false === $file || ! is_file( $file ) ) {
+			return null;
+		}
+		$baseName = basename( $file );
+		if ( '' === $baseName || '.' === $baseName[0] ) {
+			return null;
+		}
+		$ext = strtolower( (string) pathinfo( $baseName, PATHINFO_EXTENSION ) );
+		if ( '' === $ext || ! isset( self::ALLOWED_LOCAL_READ_EXTS[ $ext ] ) ) {
 			return null;
 		}
 		$roots = array( realpath( ABSPATH ), realpath( WP_CONTENT_DIR ) );

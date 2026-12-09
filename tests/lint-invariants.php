@@ -490,5 +490,18 @@ foreach ( $prodPhpFiles as $rel ) {
 }
 $assertRule( 'compat: all disable_functions-sensitive calls guarded by function_exists()', empty( $dfUnguarded ), implode( ', ', $dfUnguarded ) );
 
+/* ------------------------------------------------------------------ */
+/* 16. v2.4.0 open-source defense-in-depth invariants                 */
+/* ------------------------------------------------------------------ */
+$assertRule(
+	'security: runtime config uses <?php die(); ?> guarded config.php, CacheStore enforces static read allowlist, and Rest throttles API key failures',
+	false !== strpos( $dropinSrc, "CONFIG_GUARD   = \"<?php die(); ?>\\n\"" )
+	&& false !== strpos( $dropinSrc, "return CacheStore::root() . 'config.php';" )
+	&& false !== strpos( $storeSrc, 'ALLOWED_LOCAL_READ_EXTS' )
+	&& false !== strpos( $restSrc, 'AUTH_FAIL_LIMIT' )
+	&& false !== strpos( $restSrc, 'ec_rate_limited' )
+	&& false !== strpos( $restSrc, 'ec_api_key_disabled' )
+);
+
 echo "\nLINT SUMMARY: {$pass} passed, {$fail} failed.\n";
 exit( $fail ? 1 : 0 );

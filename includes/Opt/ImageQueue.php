@@ -1709,13 +1709,10 @@ final class ImageQueue {
 	 * Read internal HMAC secret from Dropin::configPath() JSON ('rv_secret'), falling back to Options::ensureApiKey().
 	 */
 	private static function loopbackSecret(): string {
-		if ( class_exists( '\\FeatherCache\\Dropin' ) && method_exists( Dropin::class, 'configPath' ) ) {
-			$cfgPath = Dropin::configPath();
-			if ( is_file( $cfgPath ) && is_readable( $cfgPath ) ) {
-				$cfg = self::readJsonFile( $cfgPath );
-				if ( ! empty( $cfg['rv_secret'] ) && is_string( $cfg['rv_secret'] ) ) {
-					return $cfg['rv_secret'];
-				}
+		if ( class_exists( '\\FeatherCache\\Dropin' ) && method_exists( Dropin::class, 'readConfigFile' ) ) {
+			$cfg = Dropin::readConfigFile();
+			if ( is_array( $cfg ) && ! empty( $cfg['rv_secret'] ) && is_string( $cfg['rv_secret'] ) ) {
+				return $cfg['rv_secret'];
 			}
 		}
 		if ( class_exists( '\\FeatherCache\\Options' ) && method_exists( Options::class, 'ensureApiKey' ) ) {

@@ -506,44 +506,53 @@ check_serve(
 	&& 'HIT (d)' === fc_hdr( $rV219ArHome, 'x-feathercache' )
 );
 
-// --- Scenario N: v2.2.0 ?noec=1 diagnostic bypass in drop-in (no-store + BYPASS (noec) + skips cached page) ---
+// --- Scenario N: v2.4.0 ?noec anti-DoS default (noec_public=0) vs tokenized ?noec=<token> & public mode ---
 \FeatherCache\CacheStore::writePage( 'http://127.0.0.1/noec-test/', '<html><body>CACHED_NOEC_PAGE</body></html>', 3600, false, 'text/html; charset=UTF-8', array( 'url' => '/noec-test/' ) );
-$rNoecHit  = fc_http_req( $port, 'GET', '/noec-test/', array( 'Accept-Encoding' => 'identity' ) );
-$rNoecByp  = fc_http_req( $port, 'GET', '/noec-test/?noec=1', array( 'Accept-Encoding' => 'identity' ) );
-$rNoecBare = fc_http_req( $port, 'GET', '/noec-test/?foo=1&noec', array( 'Accept-Encoding' => 'identity' ) );
+$v240Tok     = \FeatherCache\Options::noecToken();
+$rNoecHit    = fc_http_req( $port, 'GET', '/noec-test/', array( 'Accept-Encoding' => 'identity' ) );
+// Default noec_public=0: anonymous ?noec=1 MUST hit static cache (anti-DoS), NOT bypass!
+$rNoecAnon1  = fc_http_req( $port, 'GET', '/noec-test/?noec=1', array( 'Accept-Encoding' => 'identity' ) );
+// Valid site-specific token ?noec=<token> MUST bypass with BYPASS (noec) + no-store!
+$rNoecTokByp = fc_http_req( $port, 'GET', '/noec-test/?noec=' . $v240Tok, array( 'Accept-Encoding' => 'identity' ) );
+// Logged-in WP admin cookie with ?noec=1 MUST bypass with BYPASS (noec)!
+$rNoecAdmByp = fc_http_req( $port, 'GET', '/noec-test/?noec=1', array( 'Accept-Encoding' => 'identity', 'Cookie' => 'wordpress_logged_in_abc=1' ) );
 check_serve(
-	'serve/v2.2.0: ?noec=1 and ?foo=1&noec bypass drop-in with BYPASS (noec) + no-store while clean URL stays HIT (d)',
-	200 === $rNoecHit['status'] && '<html><body>CACHED_NOEC_PAGE</body></html>' === $rNoecHit['body'] && 'HIT (d)' === fc_hdr( $rNoecHit, 'x-feathercache' )
-	&& 'FC-MISS' === $rNoecByp['body']
-	&& 'BYPASS (noec)' === fc_hdr( $rNoecByp, 'x-feathercache' )
-	&& false !== strpos( fc_hdr( $rNoecByp, 'cache-control' ), 'no-store' )
-	&& 'FC-MISS' === $rNoecBare['body']
-	&& 'BYPASS (noec)' === fc_hdr( $rNoecBare, 'x-feathercache' )
+	'serve/v2.4.0: default noec_public=0 serves HIT (d) to anonymous ?noec=1 (anti-DoS), while ?noec=<token> & logged-in admin ?noec=1 bypass with BYPASS (noec) + no-store',
+	200 === $rNoecHit['status'] && 'HIT (d)' === fc_hdr( $rNoecHit, 'x-feathercache' )
+	&& 200 === $rNoecAnon1['status'] && '<html><body>CACHED_NOEC_PAGE</body></html>' === $rNoecAnon1['body'] && 'HIT (d)' === fc_hdr( $rNoecAnon1, 'x-feathercache' )
+	&& 'FC-MISS' === $rNoecTokByp['body']
+	&& 'BYPASS (noec)' === fc_hdr( $rNoecTokByp, 'x-feathercache' )
+	&& false !== strpos( fc_hdr( $rNoecTokByp, 'cache-control' ), 'no-store' )
+	&& 'no-store' === fc_hdr( $rNoecTokByp, 'cdn-cache-control' )
+	&& 'no-cache' === fc_hdr( $rNoecTokByp, 'x-litespeed-cache-control' )
+	&& 'FC-MISS' === $rNoecAdmByp['body']
+	&& 'BYPASS (noec)' === fc_hdr( $rNoecAdmByp, 'x-feathercache' )
 );
 
-// --- Scenario O: v2.2.1 ?noec=0 normal HIT, ?noec=1 / ?%6eoec=1 CDN/LiteSpeed no-cache headers, serve_header=0 & subdir wp-json ---
+// Explicit noec_public=1 mode: ?noec=1 and ?%6eoec=1 bypass while ?noec=0 still hits cache.
+$GLOBALS['__options']['feathercache_settings'] = array_merge( $sett, array( 'noec_public' => 1 ) );
+\FeatherCache\Dropin::writeConfig();
 $rNoec0   = fc_http_req( $port, 'GET', '/noec-test/?noec=0', array( 'Accept-Encoding' => 'identity' ) );
 $rNoecEnc = fc_http_req( $port, 'GET', '/noec-test/?%6eoec=1', array( 'Accept-Encoding' => 'identity' ) );
 check_serve(
-	'serve/v2.2.1: ?noec=0 hits cache normally (HIT (d)) while ?noec=1 & ?%6eoec=1 emit CDN-Cache-Control: no-store + X-LiteSpeed-Cache-Control: no-cache',
+	'serve/v2.4.0: with noec_public=1, ?noec=0 stays HIT (d) while ?%6eoec=1 emits BYPASS (noec) + CDN/LiteSpeed no-store',
 	200 === $rNoec0['status'] && '<html><body>CACHED_NOEC_PAGE</body></html>' === $rNoec0['body'] && 'HIT (d)' === fc_hdr( $rNoec0, 'x-feathercache' )
-	&& 'no-store' === fc_hdr( $rNoecByp, 'cdn-cache-control' )
-	&& 'no-cache' === fc_hdr( $rNoecByp, 'x-litespeed-cache-control' )
 	&& 'FC-MISS' === $rNoecEnc['body']
 	&& 'BYPASS (noec)' === fc_hdr( $rNoecEnc, 'x-feathercache' )
 	&& 'no-store' === fc_hdr( $rNoecEnc, 'cdn-cache-control' )
+	&& 'no-cache' === fc_hdr( $rNoecEnc, 'x-litespeed-cache-control' )
 );
 
 // serve_header=0 must suppress X-FeatherCache on ?noec=1 while still emitting no-store headers, and subdir /wp-json?noec=1 must NOT emit BYPASS (noec).
 $GLOBALS['__home_base'] = 'http://127.0.0.1/subblog';
-$GLOBALS['__options']['feathercache_settings'] = array_merge( $sett, array( 'serve_header' => 0 ) );
+$GLOBALS['__options']['feathercache_settings'] = array_merge( $sett, array( 'serve_header' => 0, 'noec_public' => 1 ) );
 \FeatherCache\Dropin::writeConfig();
 $rNoecNoHdr  = fc_http_req( $port, 'GET', '/subblog/noec-test/?noec=1', array( 'Accept-Encoding' => 'identity' ) );
-$GLOBALS['__options']['feathercache_settings'] = array_merge( $sett, array( 'serve_header' => 1 ) );
+$GLOBALS['__options']['feathercache_settings'] = array_merge( $sett, array( 'serve_header' => 1, 'noec_public' => 1 ) );
 \FeatherCache\Dropin::writeConfig();
 $rNoecSubApi = fc_http_req( $port, 'GET', '/subblog/wp-json/wp/v2/posts?noec=1', array( 'Accept-Encoding' => 'identity' ) );
 check_serve(
-	'serve/v2.2.1: serve_header=0 suppresses X-FeatherCache on ?noec=1 (keeps no-store), and /subblog/wp-json/?noec=1 returns silently without BYPASS (noec)',
+	'serve/v2.4.0: serve_header=0 suppresses X-FeatherCache on ?noec=1 (keeps no-store), and /subblog/wp-json/?noec=1 returns silently without BYPASS (noec)',
 	'FC-MISS' === $rNoecNoHdr['body']
 	&& '' === fc_hdr( $rNoecNoHdr, 'x-feathercache' )
 	&& 'no-store' === fc_hdr( $rNoecNoHdr, 'cdn-cache-control' )

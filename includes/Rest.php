@@ -117,10 +117,15 @@ final class Rest {
 		);
 	}
 
+	/** Max failed X-EvolutionCache-Key attempts per hashed IP within the rate-limit window. */
+	const AUTH_FAIL_LIMIT  = 10;
+	const AUTH_FAIL_WINDOW = 900; // 15 minutes.
+
 	/**
 	 * @param \WP_REST_Request|null $request
+	 * @return bool|\WP_Error
 	 */
-	public static function canManage( $request = null ): bool {
+	public static function canManage( $request = null ) {
 		if ( current_user_can( 'manage_options' ) ) {
 			return true;
 		}
@@ -134,8 +139,49 @@ final class Rest {
 		if ( '' === $provided ) {
 			return false;
 		}
-		$stored = (string) Options::all()['api_key'];
-		return '' !== $stored && hash_equals( $stored, $provided );
+
+		$s = Options::all();
+		if ( array_key_exists( 'api_key_enabled', $s ) && empty( $s['api_key_enabled'] ) ) {
+			return new \WP_Error(
+				'ec_api_key_disabled',
+				'External X-EvolutionCache-Key authentication is disabled in EvolutionCache settings.',
+				array( 'status' => 403 )
+			);
+		}
+
+		$rlKey = self::authRateLimitKey();
+		$fails = ( '' !== $rlKey && function_exists( 'get_transient' ) ) ? (int) get_transient( $rlKey ) : 0;
+		if ( $fails >= self::AUTH_FAIL_LIMIT ) {
+			return new \WP_Error(
+				'ec_rate_limited',
+				'Too many invalid X-EvolutionCache-Key attempts. Please retry later.',
+				array( 'status' => 429 )
+			);
+		}
+
+		$stored = (string) ( $s['api_key'] ?? '' );
+		if ( '' !== $stored && hash_equals( $stored, $provided ) ) {
+			if ( $fails > 0 && '' !== $rlKey && function_exists( 'delete_transient' ) ) {
+				delete_transient( $rlKey );
+			}
+			return true;
+		}
+
+		if ( '' !== $rlKey && function_exists( 'set_transient' ) ) {
+			set_transient( $rlKey, $fails + 1, self::AUTH_FAIL_WINDOW );
+		}
+		return false;
+	}
+
+	/**
+	 * Compute an anonymized per-IP transient key for API-key brute-force throttling.
+	 */
+	private static function authRateLimitKey(): string {
+		$ip = isset( $_SERVER['REMOTE_ADDR'] ) ? trim( (string) $_SERVER['REMOTE_ADDR'] ) : '';
+		if ( '' === $ip ) {
+			$ip = 'unknown';
+		}
+		return 'fc_auth_fail_' . substr( hash( 'sha256', $ip ), 0, 16 );
 	}
 
 	/**
@@ -145,7 +191,7 @@ final class Rest {
 	 * @param \WP_REST_Request|null $request
 	 */
 	public static function canManageOrSignedTick( $request = null ): bool {
-		if ( self::canManage( $request ) ) {
+		if ( true === self::canManage( $request ) ) {
 			return true;
 		}
 		$ts  = '';
@@ -175,7 +221,7 @@ final class Rest {
 	 * @param \WP_REST_Request|null $request
 	 */
 	public static function checkImagesTickPermission( $request = null ): bool {
-		if ( self::canManage( $request ) ) {
+		if ( true === self::canManage( $request ) ) {
 			return true;
 		}
 		$ts  = '';
@@ -235,7 +281,9 @@ final class Rest {
 				'safe_mode'          => Options::isSafeMode(),
 				'has_snapshot'       => null !== $snap,
 				'snapshot_saved_at'  => null !== $snap ? (int) $snap['saved_at'] : 0,
-				'noec_param'         => 'noec=1',
+				'api_key_enabled'    => ! empty( $sett['api_key_enabled'] ),
+				'noec_public'        => ! empty( $sett['noec_public'] ),
+				'noec_param'         => ! empty( $sett['noec_public'] ) ? 'noec=1' : ( 'noec=' . Options::noecToken() ),
 				'page_cache'         => empty( $sett['page_cache'] ) ? 'off' : 'on',
 				'dropin'             => $dropin,
 				'js_mode'            => $sett['js_mode'],

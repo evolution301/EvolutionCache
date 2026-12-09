@@ -16,6 +16,7 @@ final class Dropin {
 	const MARKER         = 'Managed by EvolutionCache';
 	const LEGACY_MARKER  = 'Managed by FeatherCache';
 	const CONFIG_VERSION = 3;
+	const CONFIG_GUARD   = "<?php die(); ?>\n";
 
 	/** @var int|null Cached generation counter for current request (reset on bump/write). */
 	private static $gen = null;
@@ -29,7 +30,60 @@ final class Dropin {
 	}
 
 	public static function configPath(): string {
+		return CacheStore::root() . 'config.php';
+	}
+
+	/**
+	 * Legacy plaintext config path removed automatically upon writing guarded config.php.
+	 */
+	public static function legacyConfigPath(): string {
 		return CacheStore::root() . 'config.json';
+	}
+
+	/**
+	 * Read & decode runtime config (supports guarded `config.php` and legacy `config.json`
+	 * as pure data — NEVER uses include/eval on files inside wp-content/cache/).
+	 *
+	 * @return array<string,mixed>|null
+	 */
+	public static function readConfigFile( ?string $path = null ): ?array {
+		$candidates = null !== $path ? array( $path ) : array( self::configPath(), self::legacyConfigPath() );
+		foreach ( $candidates as $file ) {
+			if ( ! is_readable( $file ) ) {
+				continue;
+			}
+			$raw = @file_get_contents( $file );
+			if ( ! is_string( $raw ) || '' === $raw ) {
+				continue;
+			}
+			if ( 0 === strpos( $raw, '<?php' ) ) {
+				$nl  = strpos( $raw, "\n" );
+				$raw = ( false !== $nl ) ? substr( $raw, $nl + 1 ) : '';
+			}
+			$decoded = json_decode( $raw, true );
+			if ( is_array( $decoded ) ) {
+				return $decoded;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Serialize runtime config with `<?php die(); ?>` guard header so direct web requests
+	 * on unconfigured Nginx/OpenResty hosts return 0 bytes instead of leaking rv_secret.
+	 *
+	 * @param array<string,mixed> $cfg
+	 */
+	private static function persistConfigFile( string $path, array $cfg ): bool {
+		$json = (string) wp_json_encode( $cfg );
+		$ok   = CacheStore::atomicWrite( $path, self::CONFIG_GUARD . $json );
+		if ( $ok ) {
+			$legacy = self::legacyConfigPath();
+			if ( $legacy !== $path && file_exists( $legacy ) ) {
+				@unlink( $legacy );
+			}
+		}
+		return $ok;
 	}
 
 	public static function isOurs(): bool {
@@ -143,7 +197,7 @@ final class Dropin {
 		if ( ! is_array( $decoded ) || ! isset( $decoded['v'] ) || (int) $decoded['v'] < self::CONFIG_VERSION ) {
 			return false;
 		}
-		foreach ( array( 'gen', 'home_base', 'hdr', 'lang_prefixes' ) as $reqKey ) {
+		foreach ( array( 'gen', 'home_base', 'hdr', 'lang_prefixes', 'noec_tok' ) as $reqKey ) {
 			if ( ! array_key_exists( $reqKey, $decoded ) ) {
 				return false;
 			}
@@ -161,12 +215,9 @@ final class Dropin {
 		$cfgValid = false;
 		$cfgFile  = self::configPath();
 		if ( is_readable( $cfgFile ) ) {
-			$raw = @file_get_contents( $cfgFile );
-			if ( is_string( $raw ) && '' !== $raw ) {
-				$decoded = json_decode( $raw, true );
-				if ( self::isConfigFresh( $decoded ) ) {
-					$cfgValid = true;
-				}
+			$decoded = self::readConfigFile( $cfgFile );
+			if ( self::isConfigFresh( $decoded ) ) {
+				$cfgValid = true;
 			}
 		}
 
@@ -202,13 +253,9 @@ final class Dropin {
 		try {
 			$cfgFile = self::configPath();
 			$cfg     = null;
-			$decoded = null;
-			if ( is_readable( $cfgFile ) ) {
-				$raw     = @file_get_contents( $cfgFile );
-				$decoded = ( is_string( $raw ) && '' !== $raw ) ? json_decode( $raw, true ) : null;
-				if ( self::isConfigFresh( $decoded ) ) {
-					$cfg = $decoded;
-				}
+			$decoded = self::readConfigFile();
+			if ( self::isConfigFresh( $decoded ) ) {
+				$cfg = $decoded;
 			}
 
 			if ( null === $cfg ) {
@@ -219,7 +266,7 @@ final class Dropin {
 			$cfg['gen'] = ( isset( $cfg['gen'] ) ? (int) $cfg['gen'] : 0 ) + 1;
 			self::$gen  = (int) $cfg['gen'];
 
-			CacheStore::atomicWrite( $cfgFile, (string) wp_json_encode( $cfg ) );
+			self::persistConfigFile( $cfgFile, $cfg );
 		} finally {
 			self::releaseConfigLock( $lock );
 		}
@@ -229,19 +276,16 @@ final class Dropin {
 		if ( null !== self::$gen ) {
 			return self::$gen;
 		}
-		$raw       = @file_get_contents( self::configPath() );
+		$decoded   = self::readConfigFile();
 		self::$gen = 0;
-		if ( is_string( $raw ) && '' !== $raw ) {
-			$decoded = json_decode( $raw, true );
-			if ( is_array( $decoded ) && isset( $decoded['gen'] ) ) {
-				self::$gen = (int) $decoded['gen'];
-			}
+		if ( is_array( $decoded ) && isset( $decoded['gen'] ) ) {
+			self::$gen = (int) $decoded['gen'];
 		}
 		return self::$gen;
 	}
 
 	/**
-	 * Compile pure-data runtime config into cache/feathercache/config.json (v3)
+	 * Compile pure-data runtime config into guarded cache/feathercache/config.php (v3)
 	 * under flock(config.lock), preserving the existing generation counter.
 	 */
 	public static function writeConfig(): void {
@@ -253,22 +297,19 @@ final class Dropin {
 			$cfgFile  = self::configPath();
 			$gen      = 0;
 			$prevIsLs = null;
-			if ( is_readable( $cfgFile ) ) {
-				$raw     = @file_get_contents( $cfgFile );
-				$decoded = ( is_string( $raw ) && '' !== $raw ) ? json_decode( $raw, true ) : null;
-				if ( is_array( $decoded ) ) {
-					if ( isset( $decoded['gen'] ) ) {
-						$gen = (int) $decoded['gen'];
-					}
-					if ( array_key_exists( 'is_ls', $decoded ) ) {
-						$prevIsLs = $decoded['is_ls'];
-					}
+			$decoded  = self::readConfigFile();
+			if ( is_array( $decoded ) ) {
+				if ( isset( $decoded['gen'] ) ) {
+					$gen = (int) $decoded['gen'];
+				}
+				if ( array_key_exists( 'is_ls', $decoded ) ) {
+					$prevIsLs = $decoded['is_ls'];
 				}
 			}
 
 			$cfg       = self::buildConfigArray( $gen, $prevIsLs );
 			self::$gen = $gen;
-			CacheStore::atomicWrite( $cfgFile, (string) wp_json_encode( $cfg ) );
+			self::persistConfigFile( $cfgFile, $cfg );
 		} finally {
 			self::releaseConfigLock( $lock );
 		}
@@ -489,6 +530,8 @@ final class Dropin {
 			'home_host'     => (string) ( $homeHost ?? '' ),
 			'home_base'     => self::homeBase(),
 			'rv_secret'     => $rvSecret,
+			'noec_pub'      => ! empty( $s['noec_public'] ) ? 1 : 0,
+			'noec_tok'      => Options::noecToken(),
 			'wl'            => Options::parseLines( (string) $s['query_whitelist'] ),
 			'ign'           => Options::parseLines( (string) $s['query_ignore'] ),
 			'ex'            => $excludes,

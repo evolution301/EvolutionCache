@@ -4,7 +4,7 @@ Tags: performance, cache, pagespeed, brotli, lcp, core-web-vitals
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.3.2
+Stable tag: 2.4.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -32,6 +32,12 @@ EvolutionCache v2.3 面向全生态 WordPress 网站（Elementor / Hello Element
 2. 无需额外配置即可生效；后台左侧菜单 "EvolutionCache" 可查看状态、获取 AI 接管密钥或展开高级设置。
 
 == Changelog ==
+
+= 2.4.0 =
+* 安全纵深加固（面向开源白盒防护）：运行时配置由明文 `config.json` 升级为带 `<?php die(); ?>` 封皮的 `config.php`（自动清除历史明文 `config.json`），在未配置 Nginx 拒绝规则的裸主机上外网直访返回 0 字节空白，彻底阻断内部 `rv_secret` 签名密钥与排除规则泄露；读取端仍以纯数据方式解析，零 `include`/`eval` 零 RCE 风险
+* 防未鉴权 `?noec=1` 缓存击穿 DoS：默认仅已登录管理员或携带 12 位站点专属 HMAC 口令（`?noec=<token>`，随密钥自动轮换）才允许跳过缓存与优化；匿名访客未授权访问 `?noec=1` 将自动剥离该参数并直接命中静态缓存 `HIT (d)`，后台提供「允许匿名访客使用公开 ?noec=1」显式开关，工具栏与 AI 排障指令自动拼好专属口令
+* REST API 密钥防爆破限流与一键停用：`X-EvolutionCache-Key` 鉴权新增单 IP 脱敏哈希失败限流（15 分钟内连续错误 10 次触发 `429 Too Many Requests` 锁定），后台新增「启用外部 AI 接管 API 密钥」总开关（不用 AI 接管时可随时关停，关闭后返回 `403` 仅允许 WP 管理员登录态）
+* 纵深防提权底线：`CacheStore::verifyContainedFile()` 锁定静态资产扩展名白名单（物理禁止读取 `.php`/`.env`/`.sql`/`.log`/`.json` 等任意敏感文件），`Options::sanitizeCss()` 增防 `<script`/`<iframe`/`expression(`/内联 `javascript:` 注入，并全部固化为自动化静态门禁与安全攻防回归测试
 
 = 2.3.2 =
 * 统一对外写入标识为 `EvolutionCache`：`wp-config.php` 自动写入注释由 `// Added by FeatherCache` / `// Enabled by FeatherCache` 升级为 `// Added by EvolutionCache` / `// Enabled by EvolutionCache`，`wp-content/advanced-cache.php` 托管标记升级为 `Managed by EvolutionCache`（同时 100% 向下兼容识别与无损卸载老站点遗留的 `FeatherCache` 标记）

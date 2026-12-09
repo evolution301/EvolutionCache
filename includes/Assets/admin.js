@@ -341,8 +341,12 @@
 					if (copyAiBtn.getAttribute('data-ec-copy-ai-prompt') === 'with-key') {
 						var keyVault = document.querySelector('[data-ec-key-vault]');
 						var liveKey = keyVault ? (keyVault.getAttribute('data-ec-key') || '') : '';
+						var noecTok = keyVault ? (keyVault.getAttribute('data-ec-noec-token') || '') : '';
 						if (liveKey) {
 							promptText = promptText.replace(/YOUR_EVOLUTIONCACHE_API_KEY/g, liveKey);
+						}
+						if (noecTok) {
+							promptText = promptText.replace(/YOUR_NOEC_TOKEN/g, noecTok);
 						}
 					}
 					copyText(promptText, copyAiBtn);

@@ -164,7 +164,7 @@ file_put_contents(
 /* ================================================================== */
 
 $defs = \FeatherCache\Options::defaults();
-check( 'options: version is 2.3.2', '2.3.2' === FEATHERCACHE_VERSION );
+check( 'options: version is 2.4.0', '2.4.0' === FEATHERCACHE_VERSION );
 check( 'options: default cache_ttl is 86400 (24h)', 86400 === (int) $defs['cache_ttl'] );
 check( 'options: default js_delay_timeout is 12000', 12000 === (int) $defs['js_delay_timeout'] );
 check( 'options: default cache_swr is 86400', 86400 === (int) $defs['cache_swr'] );
@@ -378,18 +378,19 @@ file_put_contents( WP_CONTENT_DIR . '/advanced-cache.php', "<?php // Other Cache
 check( 'dropin: real foreign drop-in refused', \FeatherCache\Dropin::foreignDropinExists() && ! \FeatherCache\Dropin::isSeraphStub() );
 unlink( WP_CONTENT_DIR . '/advanced-cache.php' );
 
-// bumpGeneration recovers missing config.json with v=3.
+// bumpGeneration recovers missing config.php with v=3.
 $cfgPath = \FeatherCache\Dropin::configPath();
 @unlink( $cfgPath );
+@unlink( \FeatherCache\Dropin::legacyConfigPath() );
 \FeatherCache\Dropin::bumpGeneration();
-$cfgNow = json_decode( (string) file_get_contents( $cfgPath ), true );
-check( 'dropin: bumpGeneration heals missing config.json with v=3', is_array( $cfgNow ) && 3 === (int) ( $cfgNow['v'] ?? 0 ) && (int) ( $cfgNow['gen'] ?? 0 ) >= 1 );
+$cfgNow = \FeatherCache\Dropin::readConfigFile( $cfgPath );
+check( 'dropin: bumpGeneration heals missing config.php with v=3', is_array( $cfgNow ) && 3 === (int) ( $cfgNow['v'] ?? 0 ) && (int) ( $cfgNow['gen'] ?? 0 ) >= 1 );
 
-// ensureRuntime restores wiped config.json & drop-in.
+// ensureRuntime restores wiped config.php & drop-in.
 @unlink( $cfgPath );
 \FeatherCache\Dropin::ensureRuntime();
-$cfgHealed = json_decode( (string) file_get_contents( $cfgPath ), true );
-check( 'dropin: ensureRuntime restores config.json v3 & drop-in', is_array( $cfgHealed ) && 3 === (int) ( $cfgHealed['v'] ?? 0 ) && \FeatherCache\Dropin::isCurrentVersion() );
+$cfgHealed = \FeatherCache\Dropin::readConfigFile( $cfgPath );
+check( 'dropin: ensureRuntime restores config.php v3 & drop-in', is_array( $cfgHealed ) && 3 === (int) ( $cfgHealed['v'] ?? 0 ) && \FeatherCache\Dropin::isCurrentVersion() );
 
 // Warmer SSRF + CDATA + hreflang + #regex# excludes.
 check( 'warmer: own url allowed', \FeatherCache\Warmer::isOwnUrl( 'https://example.test/page/' ) );
@@ -1181,19 +1182,19 @@ check( 'm1/subdir: Dropin::homeBase() prefers raw home option over filtered home
 unset( $GLOBALS['__options']['home'] );
 $GLOBALS['__home_base'] = 'https://example.test/subblog';
 \FeatherCache\Dropin::writeConfig();
-$m1Cfg = json_decode( (string) file_get_contents( \FeatherCache\Dropin::configPath() ), true );
-check( 'm1/subdir: config.json exports home_base=/subblog', is_array( $m1Cfg ) && '/subblog' === ( $m1Cfg['home_base'] ?? null ) );
+$m1Cfg = \FeatherCache\Dropin::readConfigFile();
+check( 'm1/subdir: config.php exports home_base=/subblog', is_array( $m1Cfg ) && '/subblog' === ( $m1Cfg['home_base'] ?? null ) );
 
 // Legacy v3 config missing home_base auto-rebuilds in both ensureRuntime() and bumpGeneration().
 $m1LegacyCfg = $m1Cfg;
 unset( $m1LegacyCfg['home_base'] );
 $m1LegacyCfg['gen'] = 7;
-file_put_contents( \FeatherCache\Dropin::configPath(), json_encode( $m1LegacyCfg ) );
+file_put_contents( \FeatherCache\Dropin::configPath(), \FeatherCache\Dropin::CONFIG_GUARD . json_encode( $m1LegacyCfg ) );
 \FeatherCache\Dropin::ensureRuntime();
-$m1RebuiltCfg = json_decode( (string) file_get_contents( \FeatherCache\Dropin::configPath() ), true );
-file_put_contents( \FeatherCache\Dropin::configPath(), json_encode( $m1LegacyCfg ) );
+$m1RebuiltCfg = \FeatherCache\Dropin::readConfigFile();
+file_put_contents( \FeatherCache\Dropin::configPath(), \FeatherCache\Dropin::CONFIG_GUARD . json_encode( $m1LegacyCfg ) );
 \FeatherCache\Dropin::bumpGeneration();
-$m1BumpedCfg = json_decode( (string) file_get_contents( \FeatherCache\Dropin::configPath() ), true );
+$m1BumpedCfg = \FeatherCache\Dropin::readConfigFile();
 check( 'm1/subdir: ensureRuntime & bumpGeneration rebuild v3 config missing home_base while keeping gen', is_array( $m1RebuiltCfg ) && '/subblog' === ( $m1RebuiltCfg['home_base'] ?? null ) && is_array( $m1BumpedCfg ) && '/subblog' === ( $m1BumpedCfg['home_base'] ?? null ) && 8 === (int) ( $m1BumpedCfg['gen'] ?? 0 ) );
 
 check( 'm1/subdir: KeyNormalizer excludes /subblog/wp-admin/ & /subblog/wp-json/ while keeping /subblog/feedback/ & /subblog/guides/my-wp-admin-tutorial/', \FeatherCache\KeyNormalizer::isHardExcludedPath( '/subblog/wp-admin/', '', '/subblog' ) && \FeatherCache\KeyNormalizer::isHardExcludedPath( '/subblog/wp-json/wp/v2/posts', '', '/subblog' ) && ! \FeatherCache\KeyNormalizer::isHardExcludedPath( '/subblog/feedback/', '', '/subblog' ) && ! \FeatherCache\KeyNormalizer::isHardExcludedPath( '/subblog/guides/my-wp-admin-tutorial/', '', '/subblog' ) );
@@ -3480,7 +3481,7 @@ require dirname( __DIR__, 2 ) . '/feathercache.php';
 $oldFile = \FeatherCache\CacheStore::pagePath( false, 'https://example.test/subblog/old-v201/', false );
 $hadOld  = is_file( $oldFile );
 \FeatherCache\Plugin::upgrade();
-$cfg = json_decode( (string) @file_get_contents( \FeatherCache\Dropin::configPath() ), true );
+$cfg = \FeatherCache\Dropin::readConfigFile();
 $guardSched = false;
 foreach ( (array) $GLOBALS['__scheduled'] as $ev ) {
 	if ( isset( $ev['hook'] ) && 'feathercache_config_guard' === $ev['hook'] ) {
@@ -3762,7 +3763,7 @@ if ( \FeatherCache\Opt\ImageQueue::supportsFormat( 'webp' ) || \FeatherCache\Opt
 }
 
 // Verify 30s HMAC signed loopback validator on ImageQueue & Rest::checkImagesTickPermission().
-$v212CfgJson  = json_decode( (string) @file_get_contents( \FeatherCache\Dropin::configPath() ), true );
+$v212CfgJson  = \FeatherCache\Dropin::readConfigFile();
 $v212RvSecret = (string) ( $v212CfgJson['rv_secret'] ?? \FeatherCache\Options::ensureApiKey() );
 $v212NowTs    = (string) time();
 $v212ValidSig = hash_hmac( 'sha256', $v212NowTs . '|images_tick', $v212RvSecret );
@@ -4778,7 +4779,7 @@ check(
 	&& is_array( $v220RestSafeOn ) && true === $v220RestSafeOn['safe_mode'] && 'cache_only' === $v220RestSafeOn['preset']
 	&& is_array( $v220RestSafeOff ) && false === $v220RestSafeOff['safe_mode'] && 'turbo' === $v220RestSafeOff['preset']
 	&& $v220RestBadPreset instanceof \WP_Error
-	&& 'noec=1' === ( $v220RestStatus['noec_param'] ?? '' )
+	&& 0 === strpos( (string) ( $v220RestStatus['noec_param'] ?? '' ), 'noec=' )
 	&& isset( $v220RestGetSett['preset'], $v220RestGetSett['safe_mode'], $v220RestGetSett['has_snapshot'] )
 );
 
@@ -4795,7 +4796,7 @@ check(
 	&& false !== strpos( $v220AdminHtml, 'value="cache_only"' )
 	&& false !== strpos( $v220AdminHtml, 'data-ec-copy-ai-prompt="with-key"' )
 	&& false !== strpos( $v220AdminHtml, 'ec-code-ai-prompt' )
-	&& false !== strpos( $v220AdminHtml, 'noec=1' )
+	&& false !== strpos( $v220AdminHtml, 'noec=' )
 	&& false !== strpos( $v220AdminHtml, '<details class="ec-card ec-advanced">' )
 	&& false !== strpos( $v220JsSrc, 'data-ec-copy-ai-prompt' )
 	&& 1 === preg_match( '/\.ec-save-bar\s*\{[^}]*inset-block-end:\s*0\s*;/s', $v220CssSrc )
@@ -4960,7 +4961,7 @@ $GLOBALS['__options']['evolution_translate_settings'] = array(
 );
 $v230EvotOnly = \FeatherCache\Dropin::detectLangPrefixes();
 \FeatherCache\Dropin::writeConfig();
-$v230Cfg = json_decode( (string) @file_get_contents( \FeatherCache\Dropin::configPath() ), true );
+$v230Cfg = \FeatherCache\Dropin::readConfigFile();
 check(
 	'v2.3.0/dropin: detects evolution_translate_settings target_langs natively without trp_settings (excludes source_lang & malformed slugs)',
 	array( 'fr', 'es', 'ru', 'ar', 'pt' ) === $v230EvotOnly
@@ -5081,7 +5082,7 @@ file_put_contents(
 	. "\$out = " . var_export( $dfTestDir . '/atomic.txt', true ) . ";\n"
 	. "\$ok1 = \\FeatherCache\\CacheStore::atomicWrite(\$out, 'DF_OK');\n"
 	. "\\FeatherCache\\Dropin::writeConfig();\n"
-	. "\$ok2 = is_file(FEATHERCACHE_CACHE_DIR . 'config.json');\n"
+	. "\$ok2 = is_file(FEATHERCACHE_CACHE_DIR . 'config.php');\n"
 	. "echo (\$ok1 && \$ok2 && 'DF_OK' === file_get_contents(\$out) && !function_exists('getmypid')) ? 'DF_PASS' : 'DF_FAIL';\n"
 );
 $dfOut = array();
@@ -5128,6 +5129,92 @@ check(
 	&& false === strpos( $v232LegacyCleaned, 'WP_CACHE' )
 	&& $v232LegacyOurs
 	&& $v232NewMarker
+);
+
+// 26. v2.4.0 Open-Source Security Hardening Suite (guarded config.php, ?noec anti-DoS token,
+//     REST API key kill-switch + per-IP brute-force rate limit, CacheStore static ext allowlist, CSS XSS).
+// 26.1 Guarded config.php starts with PHP die guard, deletes legacy config.json, and executing it outputs 0 bytes.
+file_put_contents( \FeatherCache\Dropin::legacyConfigPath(), '{"legacy":1}' );
+\FeatherCache\Dropin::writeConfig();
+$v240CfgRaw    = (string) file_get_contents( \FeatherCache\Dropin::configPath() );
+$v240LegacyDel = ! file_exists( \FeatherCache\Dropin::legacyConfigPath() );
+$v240ExecOut   = array();
+$v240ExecRc    = 0;
+fc_run_subproc( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( \FeatherCache\Dropin::configPath() ), $v240ExecOut, $v240ExecRc );
+check(
+	'v2.4.0/config-guard: config.php begins with <?php die(); ?>, deletes legacy config.json, and direct PHP execution returns 0 bytes (zero rv_secret leak)',
+	0 === strpos( $v240CfgRaw, "<?php die(); ?>\n" )
+	&& $v240LegacyDel
+	&& 0 === $v240ExecRc
+	&& '' === implode( '', $v240ExecOut )
+);
+
+// 26.2 ?noec anti-DoS token protection: unauthorized anonymous ?noec=1 stays optimizable/cacheable, while ?noec=<token> bypasses.
+$v240SavedManage = $GLOBALS['__can_manage'];
+$GLOBALS['__can_manage'] = false;
+$GLOBALS['__options']['feathercache_settings'] = array_merge( \FeatherCache\Options::defaults(), array( 'noec_public' => 0 ) );
+$v240Tok = \FeatherCache\Options::noecToken();
+$_SERVER['REQUEST_URI'] = '/products/?noec=1';
+$v240AnonNoec1Opt = \FeatherCache\CacheRules::isOptimizableRequest( \FeatherCache\Options::all() );
+$_SERVER['REQUEST_URI'] = '/products/?noec=' . $v240Tok;
+$v240TokNoecOpt   = \FeatherCache\CacheRules::isOptimizableRequest( \FeatherCache\Options::all() );
+$GLOBALS['__can_manage'] = true;
+$_SERVER['REQUEST_URI'] = '/products/?noec=1';
+$v240AdminNoec1Opt = \FeatherCache\CacheRules::isOptimizableRequest( \FeatherCache\Options::all() );
+check(
+	'v2.4.0/noec-antidos: anonymous ?noec=1 stays cached when noec_public=0, while ?noec=<token> and logged-in admin ?noec=1 bypass cleanly',
+	12 === strlen( $v240Tok )
+	&& true === $v240AnonNoec1Opt
+	&& false === $v240TokNoecOpt
+	&& false === $v240AdminNoec1Opt
+);
+
+// 26.3 REST API key kill-switch (403) + per-IP brute-force rate limit (429 after 10 failures, reset on valid key).
+$GLOBALS['__can_manage'] = false;
+$_SERVER['REMOTE_ADDR']  = '198.51.100.42';
+$v240ValidKey            = \FeatherCache\Options::ensureApiKey();
+$v240KeyReq              = static function ( string $k ) {
+	return new class( $k ) {
+		private $k;
+		public function __construct( string $k ) { $this->k = $k; }
+		public function get_header( $h ) { return 'x-evolutioncache-key' === strtolower( (string) $h ) ? $this->k : ''; }
+	};
+};
+$GLOBALS['__options']['feathercache_settings'] = array_merge( \FeatherCache\Options::defaults(), array( 'api_key_enabled' => 0, 'api_key' => $v240ValidKey ) );
+$v240DisabledRes = \FeatherCache\Rest::canManage( $v240KeyReq( $v240ValidKey ) );
+$GLOBALS['__options']['feathercache_settings'] = array_merge( \FeatherCache\Options::defaults(), array( 'api_key_enabled' => 1, 'api_key' => $v240ValidKey ) );
+for ( $v240i = 0; $v240i < \FeatherCache\Rest::AUTH_FAIL_LIMIT; $v240i++ ) {
+	\FeatherCache\Rest::canManage( $v240KeyReq( 'wrong-key-' . $v240i ) );
+}
+$v240RateLimRes = \FeatherCache\Rest::canManage( $v240KeyReq( $v240ValidKey ) );
+// Clean IP succeeds immediately.
+$_SERVER['REMOTE_ADDR'] = '198.51.100.99';
+$v240CleanIpOk = true === \FeatherCache\Rest::canManage( $v240KeyReq( $v240ValidKey ) );
+$GLOBALS['__can_manage'] = $v240SavedManage;
+check(
+	'v2.4.0/rest-hardening: api_key_enabled=0 returns 403 WP_Error, 10 bad keys trigger 429 rate-limit, and unaffected IP succeeds',
+	$v240DisabledRes instanceof \WP_Error && 'ec_api_key_disabled' === $v240DisabledRes->code
+	&& $v240RateLimRes instanceof \WP_Error && 'ec_rate_limited' === $v240RateLimRes->code
+	&& $v240CleanIpOk
+);
+
+// 26.4 CacheStore::urlToPath() blocks .php/.env/.json even inside ABSPATH & sanitizeCss() blocks XSS vectors.
+$v240SecretPhp = ABSPATH . 'wp-config-probe.php';
+$v240DotEnv    = ABSPATH . '.env';
+file_put_contents( $v240SecretPhp, "<?php define('DB_PASSWORD','secret');\n" );
+file_put_contents( $v240DotEnv, "SECRET=1\n" );
+$v240PhpBlocked = null === \FeatherCache\CacheStore::urlToPath( 'https://example.test/wp-config-probe.php' );
+$v240EnvBlocked = null === \FeatherCache\CacheStore::urlToPath( 'https://example.test/.env' );
+@unlink( $v240SecretPhp );
+@unlink( $v240DotEnv );
+$v240SanCss = \FeatherCache\Options::sanitizeCss( "body{color:red}</style><script>alert(1)</script>a{background:url(javascript:alert(1));width:expression(1)}" );
+check(
+	'v2.4.0/defense-in-depth: CacheStore::urlToPath() blocks .php and .env files and Options::sanitizeCss() neutralizes script/javascript:/expression()',
+	$v240PhpBlocked
+	&& $v240EnvBlocked
+	&& false === stripos( $v240SanCss, '<script' )
+	&& false === stripos( $v240SanCss, 'javascript:' )
+	&& false === stripos( $v240SanCss, 'expression(' )
 );
 
 // Clean up all M1 test globals before end-of-suite serve-test.php seed.
